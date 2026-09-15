@@ -1,12 +1,12 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "buildDate": "2026-09-15",
   "changelog": [],
   "fileSize": 446504,
-  "sha256": "30117607bb6e2caff0eef5aa3089a60c63411d8162db99dea3e13d2e0a69c578",
+  "sha256": "e922154b009240cf528fc566318bd3c049602196ecc05e45f8295caeb1a11656",
   "keyId": "k6f0e7d",
   "downloadUrl": "/script/download",
   "algo": "ed25519",
-  "sig": "FkAfY3Kae8odt536uLhX8uHv9yhNT1CxIq+iXKVN17WldqQunucVx8JAPR2S6UGSXzvObuBpVH01iHj9whJbBA=="
+  "sig": "n6F27xKUKnoE0CAJuxdP1qdamPdalRrtICt3/N0uvZ/LI27uePDZuNguhvUWcFcUEuFXVbsgteptweEyybNeCw=="
 }

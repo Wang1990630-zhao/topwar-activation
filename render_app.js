@@ -15,8 +15,6 @@ const _MANIFEST = {
 };
 // [SCRIPT_ASSET_END]
 
-// 进程启动时刻：每次部署/重启都会刷新，用于判断线上是否已加载最新代码
-const BOOTED_AT = new Date().toISOString();
 
 
 
@@ -346,7 +344,6 @@ app.get(['/', '/health'], (req, res) => {
     secretConfigured: !!SHARED_SECRET,
     whitelistCount: WHITELIST_UIDS.length,
     stateBackend: STATE_BACKEND,
-    bootedAt: BOOTED_AT,
   });
 });
 
