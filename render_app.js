@@ -47,6 +47,8 @@ const _MANIFEST = {
 
 const express = require('express');
 const crypto = require('node:crypto');
+const path = require('node:path');
+const fs = require('node:fs');
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
@@ -121,6 +123,26 @@ const RATE_LIMIT_PER_MIN = Number(process.env.RATE_LIMIT_PER_MIN) > 0
 // admin 端点整体关闭（fail-closed），不设默认口令。
 const ADMIN_PIN = process.env.ADMIN_PIN || '';
 
+// ── 载荷分发（P6 / L1）──
+// .enc 密文与签名清单放在这个目录里，由 /payload/* 端点静态读取。
+//
+// 为什么是这个目录：Render 从 git 仓库部署，静态文件必须随仓库一起推上去，
+// 所以默认读 __dirname/pocket_data/（该目录需随代码提交）。
+// 注意：仓库当前是 Public —— 提交上去等价于「密文公开可下载」。
+// 这在设计上可接受（.enc 是 AES-256-GCM 密文，无密钥解不开），
+// 但「仓库改 Private」会显著抬高门槛，建议尽快做（遗留待办第 2 条）。
+//
+// 覆盖方式：环境变量 PAYLOAD_DIR 指向别处（例如挂载的持久磁盘）。
+const PAYLOAD_DIR = path.resolve(process.env.PAYLOAD_DIR || path.join(__dirname, 'pocket_data'));
+const PAYLOAD_MANIFEST_FILE = path.join(PAYLOAD_DIR, 'manifest.json');
+const PAYLOAD_ENC_FILE = path.join(PAYLOAD_DIR, 'code.enc');
+
+// ── 载荷端点是否要求 Bearer token（默认关）──
+// 设 PAYLOAD_TOKEN_GATE=1 后，/payload/* 需要带 Authorization: Bearer <授权 token>，
+// 即「未激活用户拿不到 .enc」。启用前需同步改客户端 main.js 的 checkUpdate（把
+// 页面 localStorage 里的 ptp:session token 带上）—— 见 P6 报告「未决事项」。
+const PAYLOAD_TOKEN_GATE = String(process.env.PAYLOAD_TOKEN_GATE || '') === '1';
+
 // ═══════════════════════════════════════════════════════════
 // 🚫 黑名单 — 泄露/倒卖的码，把它的 jti 填进来，立即作废
 // ═══════════════════════════════════════════════════════════
@@ -137,6 +159,10 @@ console.log('[boot] 授权 token 有效期: ' + TOKEN_TTL_HOURS + ' 小时');
 console.log('[boot] 白名单账号数: ' + WHITELIST_UIDS.length + (WHITELIST_UIDS.length ? ' (' + WHITELIST_UIDS.join(', ') + ')' : ''));
 console.log('[boot] 激活计数存储: ' + STATE_BACKEND + (STATE_BACKEND === 'memory' ? '（重启会丢失计数 —— 如需持久请配置 UPSTASH_REDIS_REST_URL/TOKEN）' : ''));
 console.log('[boot] admin 端点: ' + (ADMIN_PIN ? '已启用' : '未配置 ADMIN_PIN，已整体关闭'));
+console.log('[boot] 载荷目录: ' + PAYLOAD_DIR +
+  '（manifest=' + (fs.existsSync(PAYLOAD_MANIFEST_FILE) ? '有' : '缺失！') +
+  ' enc=' + (fs.existsSync(PAYLOAD_ENC_FILE) ? '有' : '缺失！') + '）');
+console.log('[boot] /payload/* token 门禁: ' + (PAYLOAD_TOKEN_GATE ? '已启用' : '关闭（公开可下载，.enc 本身不可读）'));
 
 // ═══════════════════════════════════════════════════════════
 // 工具函数
@@ -536,6 +562,92 @@ app.get('/script/download', (req, res) => {
   res.status(410).json({ ok: false, error: 'endpoint_retired' });
 });
 // [DOWNLOAD_ENDPOINT_END]
+
+// ═══════════════════════════════════════════════════════════
+// 载荷分发端点（P6 / L1）— /payload/*
+//
+// 与上面那对 /script/* 端点**彻底隔离**，不复用任何旧变量：
+//   · /script/manifest 是 09-05 时代的「无签名公告栏」，结构不同，且旧客户端在调它
+//   · /script/download 已下线（410）
+// 这里发的两个文件就是 P5 的 dist/ 产物，逐字节原样：
+//   GET /payload/manifest → dist/manifest.json（含 Ed25519 签名，客户端验签后才采信）
+//   GET /payload/enc      → dist/code.enc     （AES-256-GCM 密文）
+//
+// 安全性说明：.enc 本身就不可读（无 AES 密钥），清单篡改会被客户端验签拒绝。
+// 因此这两个端点即使公开也「不会让攻击者多拿到什么」——
+// 真正的门槛是 AES 密钥只在 EXE 里 + L2 服务端签发的授权 token。
+// ═══════════════════════════════════════════════════════════
+
+function payloadGatePass(req, res) {
+  if (!PAYLOAD_TOKEN_GATE) return true;
+  const ip = clientIp(req);
+  if (rateLimited('payload:' + ip, 60, 60 * 1000)) {
+    res.status(429).json({ ok: false, error: 'too_many_requests' });
+    return false;
+  }
+  const m = /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization || ''));
+  if (!m) {
+    res.status(401).json({ ok: false, error: 'missing_bearer_token' });
+    return false;
+  }
+  const claims = verifyToken(m[1]);
+  if (!claims) {
+    res.status(401).json({ ok: false, error: 'invalid_token' });
+    return false;
+  }
+  if (claims.exp && Date.now() > Number(claims.exp)) {
+    res.status(401).json({ ok: false, error: 'token_expired' });
+    return false;
+  }
+  return true;
+}
+
+app.get('/payload/manifest', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!payloadGatePass(req, res)) return;
+
+  let raw;
+  try {
+    raw = fs.readFileSync(PAYLOAD_MANIFEST_FILE, 'utf8');
+  } catch (e) {
+    // 503 而不是 404：文件「应该有但读不到」是部署问题，与路由不存在是两回事
+    return res.status(503).json({
+      ok: false, error: 'payload_manifest_unavailable', dir: PAYLOAD_DIR,
+      hint: '把 P5 的 dist/manifest.json 放到该目录并提交部署',
+    });
+  }
+  try { JSON.parse(raw); }
+  catch (e) { return res.status(500).json({ ok: false, error: 'payload_manifest_corrupt' }); }
+
+  res.type('application/json').send(raw);
+});
+
+app.get('/payload/enc', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!payloadGatePass(req, res)) return;
+
+  let buf;
+  try {
+    buf = fs.readFileSync(PAYLOAD_ENC_FILE);
+  } catch (e) {
+    return res.status(503).json({
+      ok: false, error: 'payload_enc_unavailable', dir: PAYLOAD_DIR,
+      hint: '把 P5 的 dist/code.enc 放到该目录并提交部署',
+    });
+  }
+
+  // 发布前自检：不是 PTP1 容器就拒绝分发。
+  // 防的是「把明文脚本或半截文件误传到这个目录」——那种事故没有任何提示，
+  // 客户端会一直解密失败，排查成本极高。
+  if (buf.length < 12 || buf.slice(0, 4).toString('ascii') !== 'PTP1') {
+    console.error('[payload] 拒绝分发：' + PAYLOAD_ENC_FILE + ' 不是 PTP1 容器（' + buf.length + ' 字节）');
+    return res.status(500).json({ ok: false, error: 'payload_enc_bad_magic' });
+  }
+
+  res.set('Content-Type', 'application/octet-stream');
+  res.set('Content-Length', String(buf.length));
+  res.send(buf);
+});
 
 // ═══════════════════════════════════════════════════════════
 // admin 端点
