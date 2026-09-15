@@ -2,12 +2,14 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.0.4",
-  "buildDate": "2026-09-05",
+  "version": "1.0.5",
+  "buildDate": "2026-09-15",
   "changelog": [
-    "增加送花功能",
-    "修复在线更新提示图标（✅/✓/→）显示为字面转义文本的问题",
-    "修复激活码/状态栏等各处 Unicode 转义，统一为单反斜杠"
+    "激活体系改造：客户端不再持有密钥，改由服务端校验并签发短期 token",
+    "新增白名单机制（限定可用人员）",
+    "新增激活码适用范围：绑定账号 / 通用 / 仅白名单 三种模式",
+    "新增激活码激活次数上限（可选）",
+    "新增 /renew 静默续期端点"
   ],
   "fileSize": 467980
 };
@@ -15,53 +17,109 @@ const _MANIFEST = {
 
 
 
-
-
-
-
-
-
-
-
-
 /**
- * Render 部署版 — 口袋奇兵激活码在线校验端点
+ * Render 部署版 — 口袋奇兵 激活码在线校验 + 授权 token 签发
  *
- * 与 cloudflare_worker.js 完全等价（验签逻辑、密钥、返回格式一致）
- * 改写点：把 Web Crypto API 换成 Node.js crypto 模块，HTTP 路由用 Express
+ * ═══════════════════════════════════════════════════════════
+ * 2026-09-15 Phase 2 改造要点
+ * ═══════════════════════════════════════════════════════════
+ * 1. 【密钥只在服务端】客户端不再持有 SHARED_SECRET，也不再自己验签。
+ *    /verify 通过后签发一枚短期 opaque token，客户端只存这枚 token。
  *
- * 部署：render.com → New Web Service → 关联本目录
- * 访问：https://你的服务名.onrender.com/verify
+ * 2. 【白名单 = 限定"人"】WHITELIST_UIDS 列出允许使用白名单型激活码的账号。
+ *    注意：白名单不是"免码直通"——白名单里的人仍然需要一张有效激活码
+ *    （白名单限人，激活码限时长，两者叠加）。
+ *
+ * 3. 【激活码三种适用范围】由码自身携带的 mode 决定：
+ *      bound — 只能被 uids 里列出的账号使用（精确定投）
+ *      wl    — 只能被白名单里的账号使用（白名单 + 码 双绑）
+ *      any   — 任意账号可用（通用码，可配合 max 限制激活数量）
+ *
+ * 4. 【激活次数上限】mode=any 且 max>0 时，服务端记住该码已激活过哪些账号，
+ *    达到上限后拒绝新账号。同一账号重复激活不消耗额度。
+ *    存储后端：内存（默认，重启丢失）/ Upstash Redis（配置后持久）。
+ *
+ * 5. 【fail-closed】密钥未配置、服务端不可用 → 一律拒绝，绝不放行。
+ *
+ * 部署：render.com → New Web Service → 关联本目录 → 配置环境变量
+ * ═══════════════════════════════════════════════════════════
  */
 
 const express = require('express');
 const crypto = require('node:crypto');
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '32kb' }));
 
-// ─── 全局 CORS middleware（所有响应都加 CORS 头）───
+// ═══════════════════════════════════════════════════════════
+// CORS
+//
+// 2026-09-15：不再用 app.options('*') —— 该写法在 Express 5 的
+// path-to-regexp v8 下会直接抛 PathError 导致服务起不来（Express 4 无此问题）。
+// 改用「全局中间件 + 方法判断」，前后两个大版本都安全。
+// ═══════════════════════════════════════════════════════════
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, x-admin-pin',
+  'Content-Type': 'application/json',
+};
+
 app.use((req, res, next) => {
   res.set(CORS_HEADERS);
   next();
 });
 
+// OPTIONS 预检兜底（不依赖路由匹配，避免 path-to-regexp 版本差异）
+app.use((req, res, next) => {
+  if (req.method === 'OPTIONS') return res.status(204).end();
+  next();
+});
+
 // ═══════════════════════════════════════════════════════════
-// 🔑 密钥 — 必须和 keygen_v2.js 里的 SHARED_SECRET 完全一致
+// 🔑 配置区
+// ═══════════════════════════════════════════════════════════
+
+// ── 共享密钥 ──
+// 必须和 keygen_v2.js 里的 SHARED_SECRET 完全一致。
 //
 // 2026-09-15 轮换：旧值 bb7a…f0f1 已泄露，且泄露通道有两条，不只是 /script/download：
 //   ① 该端点无鉴权分发含 _actSecret() 的完整明文脚本
 //   ② 本仓库是 Public，render_app.js 里硬编码着该密钥
 // 因此新密钥**只能**来自环境变量，绝不内嵌 —— 内嵌等于换个渠道再泄一次。
 //
-// 配置方式：Render → Environment → 添加 SHARED_SECRET
-// ═══════════════════════════════════════════════════════════
+// 配置：Render → Environment → SHARED_SECRET
 const SHARED_SECRET = process.env.SHARED_SECRET || '';
 
-if (!SHARED_SECRET) {
-  console.error('[FATAL] 未配置环境变量 SHARED_SECRET。/verify 将拒绝全部激活码（fail-closed）。');
-  console.error('        请在 Render → Environment 添加 SHARED_SECRET 后重新部署。');
-}
+// ── 授权 token 有效期（小时）──
+// 短期化是为了让「吊销」能在有限时间内生效：客户端每 30 分钟续期一次，
+// 续期时服务端重新校验黑名单。token 越长，吊销生效越慢。
+const TOKEN_TTL_HOURS = Number(process.env.TOKEN_TTL_HOURS) > 0
+  ? Number(process.env.TOKEN_TTL_HOURS)
+  : 24;
+
+// ── 白名单 ──
+// 逗号/分号/空格分隔的游戏 uid。只有名单内的账号能使用 mode='wl' 的激活码。
+// 改名单 = 改环境变量（Render 会自动重新部署，约 1-2 分钟）。
+const WHITELIST_UIDS = parseUidList(process.env.WHITELIST_UIDS);
+
+// ── 激活次数上限的存储后端 ──
+// 默认内存：重启后计数归零（软限制）。
+// 配置 Upstash Redis REST 后自动切换为持久存储（免费额度足够）。
+const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+const UPSTASH_TOKEN = String(process.env.UPSTASH_REDIS_REST_TOKEN || '');
+const STATE_BACKEND = (UPSTASH_URL && UPSTASH_TOKEN) ? 'redis' : 'memory';
+
+// ── 限流（每分钟每 IP 的 /verify 与 /renew 请求上限）──
+// 防暴力试码。Render 免费版重启会清零，属预期。
+const RATE_LIMIT_PER_MIN = Number(process.env.RATE_LIMIT_PER_MIN) > 0
+  ? Number(process.env.RATE_LIMIT_PER_MIN)
+  : 30;
+
+// ── admin PIN ──
+// 去硬编码：原值是一个 6 位固定口令，直接写在源码里。改读环境变量；未配置时
+// admin 端点整体关闭（fail-closed），不设默认口令。
+const ADMIN_PIN = process.env.ADMIN_PIN || '';
 
 // ═══════════════════════════════════════════════════════════
 // 🚫 黑名单 — 泄露/倒卖的码，把它的 jti 填进来，立即作废
@@ -70,42 +128,211 @@ const BLACKLIST = [
   // 示例：'e15095582bd4bc54',
 ];
 
-// ─── CORS ───
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
-  'Content-Type': 'application/json',
-};
+// ── 启动自检（把配置状态打在日志里，部署后一眼可见）──
+if (!SHARED_SECRET) {
+  console.error('[FATAL] 未配置环境变量 SHARED_SECRET。/verify 将拒绝全部激活码（fail-closed）。');
+  console.error('        请在 Render → Environment 添加 SHARED_SECRET 后重新部署。');
+}
+console.log('[boot] 授权 token 有效期: ' + TOKEN_TTL_HOURS + ' 小时');
+console.log('[boot] 白名单账号数: ' + WHITELIST_UIDS.length + (WHITELIST_UIDS.length ? ' (' + WHITELIST_UIDS.join(', ') + ')' : ''));
+console.log('[boot] 激活计数存储: ' + STATE_BACKEND + (STATE_BACKEND === 'memory' ? '（重启会丢失计数 —— 如需持久请配置 UPSTASH_REDIS_REST_URL/TOKEN）' : ''));
+console.log('[boot] admin 端点: ' + (ADMIN_PIN ? '已启用' : '未配置 ADMIN_PIN，已整体关闭'));
 
-// ─── base64url 解码（Node.js Buffer 等价于 atob）───
+// ═══════════════════════════════════════════════════════════
+// 工具函数
+// ═══════════════════════════════════════════════════════════
+
+// 规范化 uid：必须是 5-20 位纯数字，否则视为无效
+function normUid(x) {
+  const s = String(x == null ? '' : x).trim();
+  return /^[0-9]{5,20}$/.test(s) ? s : '';
+}
+
+// 解析逗号/分号/空格分隔的 uid 列表（去重）
+function parseUidList(raw) {
+  const seen = Object.create(null);
+  const out = [];
+  String(raw || '').split(/[,;，；\s]+/).forEach((p) => {
+    const s = p.trim();
+    if (!/^[0-9]{5,20}$/.test(s)) return;
+    if (seen[s]) return;
+    seen[s] = 1;
+    out.push(s);
+  });
+  return out;
+}
+
+// base64url 解码（Node.js Buffer 等价于 atob）
 function base64urlDecode(str) {
   let s = String(str).replace(/-/g, '+').replace(/_/g, '/');
   while (s.length % 4) s += '=';
   return Buffer.from(s, 'base64').toString('utf-8');
 }
 
-// ─── HMAC-SHA256 验签（与 keygen_v2 完全一致）───
-function signPayload(payload) {
-  const uids = (payload.uids && payload.uids.length) ? payload.uids : (payload.uid ? [payload.uid] : []);
-  const data = payload.exp + '|' + payload.iat + '|' + (payload.jti || '') + '|' + uids.join(',');
-  const sig = crypto.createHmac('sha256', SHARED_SECRET).update(data, 'utf-8').digest('hex');
-  return sig.slice(0, 16); // 只取前 16 hex（与 keygen 一致）
+function base64urlEncode(str) {
+  return Buffer.from(str, 'utf8').toString('base64')
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 }
 
-// ─── 健康检查 ───
+// HMAC-SHA256（返回完整 hex）
+function hmacHex(data) {
+  return crypto.createHmac('sha256', SHARED_SECRET).update(String(data), 'utf-8').digest('hex');
+}
+
+// ── 激活码签名数据 ──
+// v2：exp|iat|jti|uids             （旧格式，无 mode/max）
+// v3：exp|iat|jti|uids|mode|max    （新增 mode 与 max，两者都进签名防篡改）
+//
+// ⚠ 关键：所有影响授权的字段都必须进签名。若 mode/max 不进签名，
+//   攻击者可以解出 payload、把 max 改成 999 再原样拼回去 —— 签名照样通过。
+function codeSignData(p) {
+  const uids = Array.isArray(p.uids) && p.uids.length
+    ? p.uids.map(String)
+    : (p.uid ? [String(p.uid)] : []);
+  if (Number(p.v) >= 3) {
+    return [p.exp, p.iat, p.jti || '', uids.join(','), p.mode || 'bound', String(Number(p.max) || 0)].join('|');
+  }
+  return p.exp + '|' + p.iat + '|' + (p.jti || '') + '|' + uids.join(',');
+}
+
+// ═══════════════════════════════════════════════════════════
+// 授权 token（opaque、短期、可续期）
+//
+// 客户端只拿到这串 token，不含任何密钥。格式：
+//   base64url(claims) + '.' + HMAC(claims).slice(0,16)
+//
+// claims = { uid, iat, exp, hardExp, jti, mode, v }
+//   exp     — token 自身到期时间（= min(激活码剩余时间, 现在+TTL)）
+//   hardExp — 激活码的绝对到期时间，续期不能越过它
+//
+// 不在服务端建映射表：Render 免费版没有持久存储，重启丢表会误锁付费用户。
+// 全部状态压进 token 自身，服务端保持无状态。
+// ═══════════════════════════════════════════════════════════
+
+function signToken(claims) {
+  const p = base64urlEncode(JSON.stringify(claims));
+  return p + '.' + hmacHex(p).slice(0, 16);
+}
+
+function verifyToken(token) {
+  const s = String(token || '').trim();
+  const dot = s.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const p = s.slice(0, dot);
+  const sig = s.slice(dot + 1);
+  if (hmacHex(p).slice(0, 16) !== sig) return null;
+  let claims;
+  try { claims = JSON.parse(base64urlDecode(p)); } catch (e) { return null; }
+  if (!claims || !claims.uid || !claims.exp || !claims.hardExp) return null;
+  return claims;
+}
+
+// ═══════════════════════════════════════════════════════════
+// 状态存储（只用于"激活次数上限"）
+//
+// memory — 进程内 Map，重启即丢（软限制，够用于"防一码传遍全网"）
+// redis  — Upstash REST API，持久
+// 两种后端失败时都不抛错，退化为"不做次数限制"，不影响正常激活。
+// ═══════════════════════════════════════════════════════════
+
+const memStore = new Map();
+
+async function stateGet(jti) {
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const r = await fetch(UPSTASH_URL + '/get/' + encodeURIComponent('ptp:act:' + jti), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      const j = await r.json();
+      if (j && typeof j.result === 'string' && j.result) {
+        const arr = JSON.parse(j.result);
+        return Array.isArray(arr) ? arr.map(String) : [];
+      }
+      return [];
+    } catch (e) {
+      console.warn('[state] redis get 失败，退化为不限制:', e.message);
+      return [];
+    }
+  }
+  return (memStore.get(jti) || []).slice();
+}
+
+async function stateSet(jti, arr) {
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const val = JSON.stringify(arr);
+      await fetch(
+        UPSTASH_URL + '/set/' + encodeURIComponent('ptp:act:' + jti) + '/' + encodeURIComponent(val),
+        { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } }
+      );
+    } catch (e) {
+      console.warn('[state] redis set 失败:', e.message);
+    }
+    return;
+  }
+  memStore.set(jti, arr.slice());
+}
+
+// ═══════════════════════════════════════════════════════════
+// 简易限流（内存，防暴力试码）
+// 只按来源 IP 计数；重启清零。Render 免费版重启会丢，属预期。
+// ═══════════════════════════════════════════════════════════
+
+const rateBuckets = new Map();
+
+function rateLimited(key, limit, windowMs) {
+  const now = Date.now();
+  const b = rateBuckets.get(key);
+  if (!b || now > b.reset) {
+    rateBuckets.set(key, { n: 1, reset: now + windowMs });
+    return false;
+  }
+  b.n += 1;
+  return b.n > limit;
+}
+
+const _rateCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of rateBuckets) {
+    if (now > v.reset) rateBuckets.delete(k);
+  }
+}, 60 * 1000);
+if (_rateCleanup && typeof _rateCleanup.unref === 'function') _rateCleanup.unref();
+
+function clientIp(req) {
+  const xf = req.headers['x-forwarded-for'];
+  if (xf) return String(xf).split(',')[0].trim();
+  return (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+// ═══════════════════════════════════════════════════════════
+// 健康检查
+// ═══════════════════════════════════════════════════════════
+
 app.get(['/', '/health'], (req, res) => {
-  res.json({ ok: true, service: 'topwar-activation' });
+  res.json({
+    ok: true,
+    service: 'topwar-activation',
+    version: _MANIFEST.version,
+    secretConfigured: !!SHARED_SECRET,
+    whitelistCount: WHITELIST_UIDS.length,
+    stateBackend: STATE_BACKEND,
+  });
 });
 
-// ─── CORS 预检 ───
-app.options('*', (req, res) => {
-  res.set(CORS_HEADERS);
-  res.status(204).end();
-});
+// ═══════════════════════════════════════════════════════════
+// POST /verify — 激活码校验 + 签发授权 token
+//
+// 入参：{ uid: string, code: string }
+// 出参：{ ok:true, token, tokenExp, hardExp, expireUtc, mode, uid }
+//      或 { ok:false, error, expired? }
+//
+// 判定顺序（顺序即安全）：
+//   密钥就绪 → 限流 → 字段校验 → 解码 → 验签 → 黑名单 → 过期
+//     → 适用范围（mode）→ 次数上限 → 签发 token
+// ═══════════════════════════════════════════════════════════
 
-// ─── 验证端点 ───
-app.post('/verify', (req, res) => {
+app.post('/verify', async (req, res) => {
   try {
     // fail-closed：未配置密钥时不做任何验签，直接拒绝。
     // 若放任空密钥往下走，HMAC 会退化成「任何人可签」，后果比不可用严重得多。
@@ -113,15 +340,19 @@ app.post('/verify', (req, res) => {
       return res.json({ ok: false, error: '服务端未配置 SHARED_SECRET，激活功能暂不可用' });
     }
 
-    const body = req.body || {};
-    const uid = String(body.uid || '').trim();
-    const code = String(body.code || '').trim();
-
-    if (!uid || !code) {
-      return res.json({ ok: false, error: '缺少 uid 或 code' });
+    const ip = clientIp(req);
+    if (rateLimited('verify:' + ip, RATE_LIMIT_PER_MIN, 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: '请求过于频繁，请稍后再试' });
     }
 
-    // 1. 解码 + 验签
+    const body = req.body || {};
+    const uid = normUid(body.uid);
+    const code = String(body.code || '').trim();
+
+    if (!uid) return res.json({ ok: false, error: '缺少或无效的账号 uid' });
+    if (!code) return res.json({ ok: false, error: '请输入激活码' });
+
+    // 1. 解码
     let payload;
     try {
       payload = JSON.parse(base64urlDecode(code));
@@ -129,47 +360,166 @@ app.post('/verify', (req, res) => {
       return res.json({ ok: false, error: '激活码格式无效' });
     }
 
-    if (!payload.v || !payload.exp || !payload.iat || !payload.sig) {
+    if (!payload || !payload.v || !payload.exp || !payload.iat || !payload.sig) {
       return res.json({ ok: false, error: '激活码缺少必要字段' });
     }
-    if (payload.v !== 2) {
-      return res.json({ ok: false, error: '不支持的版本' });
+    if (Number(payload.v) !== 2 && Number(payload.v) !== 3) {
+      return res.json({ ok: false, error: '不支持的激活码版本' });
     }
 
-    const expectedSig = signPayload(payload);
+    // 2. 验签（v2/v3 使用不同签名串，见 codeSignData）
+    const expectedSig = hmacHex(codeSignData(payload)).slice(0, 16);
     if (payload.sig !== expectedSig) {
       return res.json({ ok: false, error: '签名校验失败：激活码无效或被篡改' });
     }
 
-    // 2. 黑名单
+    // 3. 黑名单（吊销）
     if (payload.jti && BLACKLIST.indexOf(payload.jti) >= 0) {
       return res.json({ ok: false, error: '此激活码已被吊销' });
     }
 
-    // 3. 一码多号：当前账号必须在码绑定的 uid 列表里
-    const uids = (payload.uids && payload.uids.length) ? payload.uids : (payload.uid ? [payload.uid] : []);
-    if (uids.indexOf(uid) < 0) {
-      return res.json({ ok: false, error: '此激活码未绑定当前账号' });
-    }
-
     // 4. 过期检查（用服务器时间）
-    const expireMs = new Date(payload.exp).getTime();
-    if (isNaN(expireMs)) {
+    const hardExp = new Date(payload.exp).getTime();
+    if (isNaN(hardExp)) {
       return res.json({ ok: false, error: '到期时间解析失败' });
     }
-    if (Date.now() >= expireMs) {
+    const now = Date.now();
+    if (now >= hardExp) {
       return res.json({ ok: false, expired: true, error: '激活码已过期' });
     }
 
-    return res.json({ ok: true, expireMs });
+    // 5. 适用范围
+    const uids = Array.isArray(payload.uids) && payload.uids.length
+      ? payload.uids.map(String)
+      : (payload.uid ? [String(payload.uid)] : []);
+    // v2 码没有 mode 字段：有绑定 uid 视为 bound，无绑定视为 any
+    const mode = payload.mode || (uids.length ? 'bound' : 'any');
+
+    if (mode === 'bound') {
+      if (uids.indexOf(uid) < 0) {
+        return res.json({ ok: false, error: '此激活码未绑定当前账号' });
+      }
+    } else if (mode === 'wl') {
+      if (WHITELIST_UIDS.indexOf(uid) < 0) {
+        return res.json({ ok: false, error: '此激活码仅限白名单账号使用' });
+      }
+    } else if (mode !== 'any') {
+      return res.json({ ok: false, error: '激活码适用范围无效' });
+    }
+
+    // 6. 激活次数上限（仅当 max > 0；mode=any 时最常用）
+    const max = Number(payload.max) || 0;
+    if (max > 0 && payload.jti) {
+      const bound = await stateGet(payload.jti);
+      if (bound.indexOf(uid) < 0) {
+        if (bound.length >= max) {
+          return res.json({ ok: false, error: '此激活码已达激活上限（' + max + ' 个账号）' });
+        }
+        bound.push(uid);
+        await stateSet(payload.jti, bound);
+        console.log('[verify] 次数上限 ' + bound.length + '/' + max + ' jti=' + payload.jti);
+      }
+    }
+
+    // 7. 签发短期 token
+    const tokenExp = Math.min(hardExp, now + TOKEN_TTL_HOURS * 3600 * 1000);
+    const claims = {
+      uid: uid,
+      iat: now,
+      exp: tokenExp,
+      hardExp: hardExp,
+      jti: payload.jti || '',
+      mode: mode,
+      v: 1,
+    };
+    const token = signToken(claims);
+
+    console.log('[verify] ok uid=' + uid + ' mode=' + mode + ' 到期=' + new Date(hardExp).toISOString());
+
+    return res.json({
+      ok: true,
+      uid: uid,
+      mode: mode,
+      token: token,
+      tokenExp: tokenExp,
+      hardExp: hardExp,
+      expireMs: hardExp,
+      expireUtc: new Date(hardExp).toISOString(),
+    });
   } catch (e) {
-    return res.json({ ok: false, error: '服务器错误：' + (e.message || String(e)) });
+    return res.json({ ok: false, error: '服务器错误：' + (e && e.message ? e.message : String(e)) });
   }
 });
 
+// ═══════════════════════════════════════════════════════════
+// POST /renew — 静默续期（滚动签发新 token）
+//
+// 入参：{ token }
+// 出参：{ ok:true, token, tokenExp, hardExp } 或 { ok:false, error, expired?, revoked? }
+//
+// 续期时重新校验黑名单 —— 这是「吊销」能在有限时间内生效的唯一机制。
+// 续期不能越过 hardExp（激活码的绝对到期时间）。
+// ═══════════════════════════════════════════════════════════
 
+app.post('/renew', (req, res) => {
+  try {
+    if (!SHARED_SECRET) {
+      return res.json({ ok: false, error: '服务端未配置 SHARED_SECRET，激活功能暂不可用' });
+    }
 
-// [MANIFEST_ENDPOINT]
+    const ip = clientIp(req);
+    if (rateLimited('renew:' + ip, 60, 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: '请求过于频繁，请稍后再试' });
+    }
+
+    const body = req.body || {};
+    const token = String(body.token || '').trim();
+    if (!token) return res.json({ ok: false, error: '缺少 token' });
+
+    const claims = verifyToken(token);
+    if (!claims) {
+      return res.json({ ok: false, error: 'token 无效', invalid: true });
+    }
+
+    const now = Date.now();
+    if (now >= claims.hardExp) {
+      return res.json({ ok: false, error: '授权已到期，请重新激活', expired: true });
+    }
+    if (now >= claims.exp) {
+      return res.json({ ok: false, error: 'token 已过期，请重新连接', expired: true });
+    }
+    if (claims.jti && BLACKLIST.indexOf(claims.jti) >= 0) {
+      return res.json({ ok: false, error: '此激活码已被吊销', revoked: true });
+    }
+
+    const tokenExp = Math.min(claims.hardExp, now + TOKEN_TTL_HOURS * 3600 * 1000);
+    const next = signToken({
+      uid: claims.uid,
+      iat: now,
+      exp: tokenExp,
+      hardExp: claims.hardExp,
+      jti: claims.jti,
+      mode: claims.mode,
+      v: 1,
+    });
+
+    return res.json({
+      ok: true,
+      uid: claims.uid,
+      token: next,
+      tokenExp: tokenExp,
+      hardExp: claims.hardExp,
+      expireUtc: new Date(claims.hardExp).toISOString(),
+    });
+  } catch (e) {
+    return res.json({ ok: false, error: '服务器错误：' + (e && e.message ? e.message : String(e)) });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════
+// 更新清单
+// ═══════════════════════════════════════════════════════════
+
 app.get('/script/manifest', (req, res) => {
   res.json(_MANIFEST);
 });
@@ -180,21 +530,18 @@ app.get('/script/manifest', (req, res) => {
 // 任何人一条 `GET /script/download` 即可取得 475346 字节的完整明文脚本，
 // 其中第 26-29 行即 _actSecret() 的分段密钥 → 等价于公开分发激活码签发权。
 //
-// 处置：脚本载荷改由受控通道分发（EXE 三层防护方案 v2.1 的 L1 .enc 载荷）。
+// 处置：脚本载荷改由受控通道分发（EXE 三层防护方案的 L1 .enc 载荷）。
 // 保留 410 而非 404，便于区分「刻意下线」与「路由丢失」。
 app.get('/script/download', (req, res) => {
   res.status(410).json({ ok: false, error: 'endpoint_retired' });
 });
 // [DOWNLOAD_ENDPOINT_END]
 
-// ================================================================
-// admin 端点（设置 manifest / 查看状态）
+// ═══════════════════════════════════════════════════════════
+// admin 端点
 //
-// 2026-09-15：PIN 去硬编码。原值是一个 6 位固定口令，直接写在源码里，
-// 一旦仓库可见性或文件被泄漏，admin 端点即等于无保护（而它能改 manifest）。
-// 改读环境变量 ADMIN_PIN；未配置时 admin 端点整体关闭（fail-closed），不设默认口令。
-// ================================================================
-const ADMIN_PIN = process.env.ADMIN_PIN || '';
+// 2026-09-15：PIN 去硬编码，改读环境变量；未配置时整体 403（fail-closed）。
+// ═══════════════════════════════════════════════════════════
 
 function adminDenied(req, res) {
   if (!ADMIN_PIN) {
@@ -220,16 +567,22 @@ app.post('/__admin/set-manifest', (req, res) => {
   res.json({ ok: true, manifest: _MANIFEST });
 });
 
-// 2026-09-15：补上鉴权。该路由此前无任何校验，属「admin 路由无守卫」。
-// 虽然内容与公开的 /script/manifest 同源、危害有限，但命名即契约，不应裸奔。
+// 该路由此前无任何校验，属「admin 路由无守卫」。虽然内容与公开的
+// /script/manifest 同源、危害有限，但命名即契约，不应裸奔。
 app.get('/__admin/manifest', (req, res) => {
   if (adminDenied(req, res)) return;
   res.json({ manifest: _MANIFEST });
 });
 
-// 2026-09-15：原实现是「空转端点」—— 只把 hex 写进一个从未被任何代码读取的全局
+// 查看当前白名单与存储后端（只读，便于确认配置是否生效）
+app.get('/__admin/whitelist', (req, res) => {
+  if (adminDenied(req, res)) return;
+  res.json({ ok: true, whitelist: WHITELIST_UIDS, count: WHITELIST_UIDS.length, stateBackend: STATE_BACKEND });
+});
+
+// 原实现是「空转端点」—— 只把 hex 写进一个从未被任何代码读取的全局
 // __SCRIPT_HEX，却返回 { ok: true }，运维会误以为「reload 一下就生效了」。
-// 且 _SCRIPT_CHUNKS 已随脚本载荷一并移除。保留路由但明确 501，避免继续误导。
+// 保留路由但明确 501，避免继续误导。
 app.post('/__admin/reload-script', (req, res) => {
   if (adminDenied(req, res)) return;
   res.status(501).json({
@@ -238,10 +591,9 @@ app.post('/__admin/reload-script', (req, res) => {
   });
 });
 
-
 // ─── 404 ───
 app.use((req, res) => {
-  res.json({ ok: false, error: 'not found' });
+  res.status(404).json({ ok: false, error: 'not found' });
 });
 
 // ─── 启动 ───
