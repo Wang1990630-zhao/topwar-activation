@@ -16,6 +16,12 @@ const _MANIFEST = {
 // [SCRIPT_ASSET_END]
 
 
+// 进程启动时刻：每次部署/重启都会刷新，用于判断线上是否已加载最新代码
+// 2026-09-16 回灌：该行原本只存在于仓库副本（ab89241），未同步回本文件，
+// 被发版.bat 第 2 步「用本文件覆盖仓库副本」抹掉过一次。此处为单一真源。
+const BOOTED_AT = new Date().toISOString();
+
+
 
 
 /**
@@ -344,6 +350,7 @@ app.get(['/', '/health'], (req, res) => {
     secretConfigured: !!SHARED_SECRET,
     whitelistCount: WHITELIST_UIDS.length,
     stateBackend: STATE_BACKEND,
+    bootedAt: BOOTED_AT,
   });
 });
 
