@@ -2,10 +2,12 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.0.8",
+  "version": "1.0.9",
   "buildDate": "2026-09-16",
   "changelog": [
-    "加入战争之源功能（日常标签：定时自动出征 BOSS，自动领取宝箱）"
+    "安全加固：新版本载荷下载需通过授权校验（未激活状态无法获取，服务端 401/403 时静默跳过，不影响使用）",
+    "授权服务端新增「按账号停用」：违规账号最长 5 分钟内自动停机，无需整枚激活码作废",
+    "授权服务端新增「强制升级」与「全服公告」能力（紧急情况下可整体淘汰旧版本）"
   ],
   "fileSize": 467980
 };
@@ -146,12 +148,66 @@ const PAYLOAD_ENC_FILE = path.join(PAYLOAD_DIR, 'code.enc');
 // 页面 localStorage 里的 ptp:session token 带上）—— 见 P6 报告「未决事项」。
 const PAYLOAD_TOKEN_GATE = String(process.env.PAYLOAD_TOKEN_GATE || '') === '1';
 
+// ── 强制升级（2026-09-16 新增，紧急手段）──
+// 设 MIN_PAYLOAD_VERSION=1.0.10 后，所有低于该版本的载荷会在**下次续期**时
+// （最长 5 分钟）被要求升级，并立即停止任务。默认空 = 不启用，正常发版不受影响。
+//
+// 为什么这是「对付破解版最有效的一招」：
+//   破解者能删掉客户端里的任何判断，但**改不掉服务端的续期应答**。而他手上的
+//   破解版要升级，就得走 /payload/* 下载 → 需要有效 token + 载荷 Ed25519 验签
+//   → 他两样都过不了。所以这里下发一个 minVersion，就能让他的版本整体作废，
+//   **而且不需要知道是谁在传播**（这是它比「封号」强的地方：封号得先定位到人）。
+//
+// 使用纪律：只在确有必要时开（旧版本被发现漏洞 / 破解版泛滥）。
+//   一旦设置，所有付费用户也会在 5 分钟内被要求升级 —— 这是**刻意的**：
+//   付费用户有 token，能正常下载新载荷，升级体验是顺的；只有破解版升不了。
+const MIN_PAYLOAD_VERSION = String(process.env.MIN_PAYLOAD_VERSION || '').trim();
+
+// ── 全服公告 ──
+// 想在面板上给所有用户推一句话（维护通知、重要提醒）时设置。
+// 与版本号无关，只是搭个便车随续期下发。
+const PAYLOAD_NOTICE = String(process.env.PAYLOAD_NOTICE || '').trim();
+
 // ═══════════════════════════════════════════════════════════
 // 🚫 黑名单 — 泄露/倒卖的码，把它的 jti 填进来，立即作废
+//
+// 这是「按码」维度：吊销某一枚激活码。
+// 另有「按人」维度见下面的 BLACKLIST_UIDS —— 两者独立，可单用也可叠用。
 // ═══════════════════════════════════════════════════════════
 const BLACKLIST = [
   // 示例：'e15095582bd4bc54',
 ];
+
+// ═══════════════════════════════════════════════════════════
+// 🚫 账号黑名单 — 按「人」封禁（2026-09-16 新增）
+// ═══════════════════════════════════════════════════════════
+// 为什么需要它：只按码封，遇到了「用别人的码 / 一码传多人」的情况就得整枚码作废，
+// 会连累真正付过费的号。按 uid 封则能精确打到具体账号，不影响码本身。
+//
+// 命中后的效果（两条链路都已存在，本文件不需要碰客户端）：
+//   · POST /verify → 拒绝激活
+//   · POST /renew  → 返回 { revoked:true }
+//     客户端 renewOnce() 收到 revoked 会立即 handleActivationExpired() —— 停任务、
+//     停续期、清本地状态。续期周期是 5 分钟，所以**封禁最多 5 分钟生效**，
+//     且这是服务端判定，用户改自己机器上的任何代码都绕不过去。
+//
+// 两级设计（对应两种使用场景）：
+//   · BLACKLIST_UIDS   —— 环境变量，永久封禁。改 Render → Environment 后
+//                         自动重新部署（1-2 分钟）。名单不进 git 历史。
+//   · runtimeBannedUids —— 运行时集合，通过 /__admin/ban 即时添加。
+//                          **用于「发现泄露后立刻止血」，不必等部署**。
+//                          代价是进程重启即清空（Render 免费版会不定期重启），
+//                          所以止血之后要记得把 uid 补进环境变量做永久封禁。
+const BLACKLIST_UIDS = parseUidList(process.env.BLACKLIST_UIDS);
+const runtimeBannedUids = new Set();
+
+/** 该 uid 是否被封禁（两级任一命中即封） */
+function isUidBanned(uid) {
+  const u = normUid(uid);
+  if (!u) return false;
+  if (BLACKLIST_UIDS.indexOf(u) >= 0) return true;
+  return runtimeBannedUids.has(u);
+}
 
 // ── 启动自检（把配置状态打在日志里，部署后一眼可见）──
 if (!SHARED_SECRET) {
@@ -166,6 +222,12 @@ console.log('[boot] 载荷目录: ' + PAYLOAD_DIR +
   '（manifest=' + (fs.existsSync(PAYLOAD_MANIFEST_FILE) ? '有' : '缺失！') +
   ' enc=' + (fs.existsSync(PAYLOAD_ENC_FILE) ? '有' : '缺失！') + '）');
 console.log('[boot] /payload/* token 门禁: ' + (PAYLOAD_TOKEN_GATE ? '已启用' : '关闭（公开可下载，.enc 本身不可读）'));
+console.log('[boot] 账号黑名单(按人): 环境变量 ' + BLACKLIST_UIDS.length + ' 个' +
+  (BLACKLIST_UIDS.length ? ' (' + BLACKLIST_UIDS.join(', ') + ')' : '') +
+  ' + 运行时 ' + runtimeBannedUids.size + ' 个');
+console.log('[boot] 激活码黑名单(按码): ' + BLACKLIST.length + ' 个');
+console.log('[boot] 强制升级: ' + (MIN_PAYLOAD_VERSION ? '★已启用，最低载荷版本 v' + MIN_PAYLOAD_VERSION : '未启用（正常）'));
+console.log('[boot] 全服公告: ' + (PAYLOAD_NOTICE ? '已设置（' + PAYLOAD_NOTICE.length + ' 字）' : '未设置'));
 
 // ═══════════════════════════════════════════════════════════
 // 工具函数
@@ -347,6 +409,14 @@ app.get(['/', '/health'], (req, res) => {
     whitelistCount: WHITELIST_UIDS.length,
     stateBackend: STATE_BACKEND,
     bootedAt: BOOTED_AT,
+    // ── 防护状态（2026-09-16 新增）──
+    // 放在 /health 里是为了「不用 ADMIN_PIN 也能远程确认配置是否生效」：
+    // 部署完 curl 一下就知道门禁开没开、封了几个号，不必去翻 Render 日志。
+    // 只报数量不报具体 uid —— 数量不敏感，uid 列表才敏感。
+    payloadGate: PAYLOAD_TOKEN_GATE ? 'on' : 'off',
+    bannedUidCount: BLACKLIST_UIDS.length + runtimeBannedUids.size,
+    bannedCodeCount: BLACKLIST.length,
+    minPayloadVersion: MIN_PAYLOAD_VERSION || null,
   });
 });
 
@@ -408,6 +478,17 @@ app.post('/verify', async (req, res) => {
       return res.json({ ok: false, error: '此激活码已被吊销' });
     }
 
+    // 3b. 账号黑名单（按「人」封禁）—— 与上面的 jti 是两个独立维度
+    // 放在这里而不是更早：先让「码本身无效」的错误优先报出来，
+    // 免得被吊销的码在黑名单账号上试的时候，提示语误导成「账号被停用」。
+    if (isUidBanned(uid)) {
+      console.log('[verify] ⛔ 拒绝：账号已被封禁 uid=' + uid + ' ip=' + ip);
+      return res.json({
+        ok: false, revoked: true,
+        error: '此账号已被停用，请联系管理员',
+      });
+    }
+
     // 4. 过期检查（用服务器时间）
     const hardExp = new Date(payload.exp).getTime();
     if (isNaN(hardExp)) {
@@ -464,7 +545,12 @@ app.post('/verify', async (req, res) => {
     };
     const token = signToken(claims);
 
-    console.log('[verify] ok uid=' + uid + ' mode=' + mode + ' 到期=' + new Date(hardExp).toISOString());
+    // 审计日志（溯源）—— 万一日后发现载荷被转发、或有人倒卖，这行能圈出
+    // 「哪个码、哪个账号、什么时候、从哪个 IP 激活的」。Render 日志可检索，
+    // 所以即使没有持久存储，事后也查得到。
+    console.log('[verify] ok uid=' + uid + ' mode=' + mode +
+      ' jti=' + (payload.jti || '-') + ' ip=' + ip +
+      ' 到期=' + new Date(hardExp).toISOString());
 
     return res.json({
       ok: true,
@@ -522,6 +608,17 @@ app.post('/renew', (req, res) => {
       return res.json({ ok: false, error: '此激活码已被吊销', revoked: true });
     }
 
+    // 账号黑名单（按「人」封禁）—— 这是「远程击杀」的执行点。
+    // 返回 revoked 而不是 invalid：客户端把 revoked 当作「权威判定」，
+    // 立即停机且不重试（invalid 也是权威判定，但语义上 revoked 更准确）。
+    if (isUidBanned(claims.uid)) {
+      console.log('[renew] ⛔ 拒绝：账号已被封禁 uid=' + claims.uid + ' ip=' + ip);
+      return res.json({
+        ok: false, revoked: true,
+        error: '此账号已被停用，请联系管理员',
+      });
+    }
+
     const tokenExp = Math.min(claims.hardExp, now + TOKEN_TTL_HOURS * 3600 * 1000);
     const next = signToken({
       uid: claims.uid,
@@ -540,6 +637,9 @@ app.post('/renew', (req, res) => {
       tokenExp: tokenExp,
       hardExp: claims.hardExp,
       expireUtc: new Date(claims.hardExp).toISOString(),
+      // 强制升级 + 公告（未配置时为 undefined，客户端会忽略）
+      minVersion: MIN_PAYLOAD_VERSION || undefined,
+      notice: PAYLOAD_NOTICE || undefined,
     });
   } catch (e) {
     return res.json({ ok: false, error: '服务器错误：' + (e && e.message ? e.message : String(e)) });
@@ -597,6 +697,13 @@ function payloadGatePass(req, res) {
   const claims = verifyToken(m[1]);
   if (!claims) {
     res.status(401).json({ ok: false, error: 'invalid_token' });
+    return false;
+  }
+  // 账号黑名单（2026-09-16 补充）：原实现只验 token 是否有效/未过期，
+  // 于是被封禁的账号在 token 到期前（最长 TOKEN_TTL_HOURS）仍能下载新载荷。
+  // 虽然他也用不了（续期会被拒），但不该留这个窗口 —— 封了就该哪儿都进不去。
+  if (isUidBanned(claims.uid)) {
+    res.status(403).json({ ok: false, error: 'account_banned' });
     return false;
   }
   if (claims.exp && Date.now() > Number(claims.exp)) {
@@ -694,6 +801,44 @@ app.get('/__admin/manifest', (req, res) => {
 app.get('/__admin/whitelist', (req, res) => {
   if (adminDenied(req, res)) return;
   res.json({ ok: true, whitelist: WHITELIST_UIDS, count: WHITELIST_UIDS.length, stateBackend: STATE_BACKEND });
+});
+
+// ── 封禁管理（2026-09-16 新增）──
+// 用途：发现某人在倒卖/转发时，**立刻**停机，不必等 Render 重新部署。
+// 注意运行时封禁重启即清 —— 止血后请把 uid 补进环境变量 BLACKLIST_UIDS 做永久封禁，
+// 否则一次进程重启就把他放回来了。
+app.get('/__admin/banned', (req, res) => {
+  if (adminDenied(req, res)) return;
+  res.json({
+    ok: true,
+    permanentUids: BLACKLIST_UIDS,          // 环境变量，重启仍在
+    runtimeUids: Array.from(runtimeBannedUids), // 运行时，重启即清
+    bannedCodes: BLACKLIST,                 // 按码吊销
+  });
+});
+
+app.post('/__admin/ban', (req, res) => {
+  if (adminDenied(req, res)) return;
+  const uid = normUid((req.body && req.body.uid) || '');
+  if (!uid) return res.status(400).json({ ok: false, err: 'uid 无效（应为 5-20 位数字）' });
+  runtimeBannedUids.add(uid);
+  console.log('[admin] ⛔ 运行时封禁 uid=' + uid + '（重启即清，请同步进 BLACKLIST_UIDS）');
+  res.json({ ok: true, uid: uid, runtimeCount: runtimeBannedUids.size });
+});
+
+app.post('/__admin/unban', (req, res) => {
+  if (adminDenied(req, res)) return;
+  const uid = normUid((req.body && req.body.uid) || '');
+  if (!uid) return res.status(400).json({ ok: false, err: 'uid 无效（应为 5-20 位数字）' });
+  const had = runtimeBannedUids.delete(uid);
+  const permanent = BLACKLIST_UIDS.indexOf(uid) >= 0;
+  console.log('[admin] ♻️ 解除运行时封禁 uid=' + uid + '（命中=' + had + '）');
+  res.json({
+    ok: true, uid: uid, removed: had,
+    // 环境变量里的封禁解不掉 —— 必须去 Render 改，否则调用方会误以为解封成功
+    permanentRemains: permanent,
+    hint: permanent ? '该 uid 仍在环境变量 BLACKLIST_UIDS 中，需去 Render 删除后重新部署' : '',
+  });
 });
 
 // 原实现是「空转端点」—— 只把 hex 写进一个从未被任何代码读取的全局
