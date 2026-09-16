@@ -1,16 +1,16 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "buildDate": "2026-09-16",
   "changelog": [
-    "活动标签新增「海妖」：自动使用「贪婪之触」，冷却一结束自动再次领取，不用再掐着时间手动点",
-    "活动标签新增「炽天」：自动使用「浴火重生」，冷却结束自动再次领取",
-    "两项均在活动标签勾选后生效，勾选项旁实时显示冷却剩余时间与下次可领取时刻；领取失败会自动重试"
+    "任务面板新增「配置保存 / 加载」：每个任务页下方多了一行配置栏，可把当前全部勾选与参数一键存成一套配置",
+    "支持 20 套独立配置，可自定义名称（默认「配置1」～「配置20」），下拉即切换；保存在本机，关闭程序重新打开后依然保留",
+    "加载未保存过的配置时会自动清空面板，避免误用上一套设置；保存 / 加载 / 重命名的结果会在页面状态栏即时提示"
   ],
-  "fileSize": 503826,
-  "sha256": "19d2042dc3ba1a0de81ba44e6d770560ee05ed885acb24ed597f2ca7dfe80802",
+  "fileSize": 516002,
+  "sha256": "5d1e7670b2936fb5ae761d1bd476b18a5b3733e8a0cb2cbfb117ab9bfa8fa7bc",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "kMWAXNS4k95v3phpw7fHiKEtj2geVAmYr3jAz0GKiA7gT0f2UrnO3Ol1bGU2xHcmzJbn7iP/UYRQTjIdkt8VCw=="
+  "sig": "hBBwUgZtrIadBKam/c/Vyx1gD2mt7SLWf8FNm2LdlP8GG7f52N3KPg+17rKYkab1CQaIjCG3U5uoMZ7cigq+Bw=="
 }
