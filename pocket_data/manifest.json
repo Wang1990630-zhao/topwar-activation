@@ -1,16 +1,16 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "buildDate": "2026-09-16",
   "changelog": [
-    "支持多开：同一台电脑可同时运行多个程序窗口，各自独立登录与运行（双击即自动开新窗口）",
-    "新增「授权窗口数」：激活码可指定允许开启的窗口数量，超出的窗口无法启动任务并给出明确提示",
-    "窗口额度由服务端裁定，激活后每个窗口自动认领一个位置，无需手动配置"
+    "登录标签新增常驻「检查更新」按钮（面板标题栏右侧）：一眼就能找到，点击即检查线上新版本",
+    "检查过程中按钮显示「检查中...」并自动防重复点击，检查结束自动恢复",
+    "原有入口（标题下方那行小字版本号）继续可用"
   ],
-  "fileSize": 492103,
-  "sha256": "96b18fafa80678d91b389bd046772232b5bc55d852f668374546afe80641ca6e",
+  "fileSize": 495142,
+  "sha256": "4ec39d99ca7daca8efb90f5aa063158da21c9d5812b0944e935f7ec7b1682171",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "SC1YCvGq7a4zckQUhKJi6V22Ae6tzqmzAKmQySBEmC/v9zGip4M06gD8+487Pgi7jwC6cvDvQHktMfJMpUPFCw=="
+  "sig": "jd6wFCoJTARxLYm/7URQ6BJSNxS+Nno0lZ1SghKzI6W+Sr0Ihka3AxeRxKOwod3jXWLju4h4OnqrsRBmuT3LBw=="
 }
