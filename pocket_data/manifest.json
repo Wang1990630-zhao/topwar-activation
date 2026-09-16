@@ -1,16 +1,16 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "buildDate": "2026-09-16",
   "changelog": [
-    "安全加固：新版本载荷下载需通过授权校验（未激活状态无法获取，服务端 401/403 时静默跳过，不影响使用）",
-    "授权服务端新增「按账号停用」：违规账号最长 5 分钟内自动停机，无需整枚激活码作废",
-    "授权服务端新增「强制升级」与「全服公告」能力（紧急情况下可整体淘汰旧版本）"
+    "支持多开：同一台电脑可同时运行多个程序窗口，各自独立登录与运行（双击即自动开新窗口）",
+    "新增「授权窗口数」：激活码可指定允许开启的窗口数量，超出的窗口无法启动任务并给出明确提示",
+    "窗口额度由服务端裁定，激活后每个窗口自动认领一个位置，无需手动配置"
   ],
-  "fileSize": 488998,
-  "sha256": "4ba30d7c3d3819ada776ae52cd45c3e543d6b0989d263a75d1a7fde293bfbdac",
+  "fileSize": 492103,
+  "sha256": "96b18fafa80678d91b389bd046772232b5bc55d852f668374546afe80641ca6e",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "EbX1eow5XWD2Zbrh0ha4Atpb7y1it5dtDbfO5zGCRJqQu+l1ZCLLB8N9dVoYsdO2+OThyTvGYpOQsITS4B3WAQ=="
+  "sig": "SC1YCvGq7a4zckQUhKJi6V22Ae6tzqmzAKmQySBEmC/v9zGip4M06gD8+487Pgi7jwC6cvDvQHktMfJMpUPFCw=="
 }

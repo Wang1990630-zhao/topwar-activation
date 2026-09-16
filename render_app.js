@@ -2,12 +2,12 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.0.9",
+  "version": "1.0.10",
   "buildDate": "2026-09-16",
   "changelog": [
-    "安全加固：新版本载荷下载需通过授权校验（未激活状态无法获取，服务端 401/403 时静默跳过，不影响使用）",
-    "授权服务端新增「按账号停用」：违规账号最长 5 分钟内自动停机，无需整枚激活码作废",
-    "授权服务端新增「强制升级」与「全服公告」能力（紧急情况下可整体淘汰旧版本）"
+    "支持多开：同一台电脑可同时运行多个程序窗口，各自独立登录与运行（双击即自动开新窗口）",
+    "新增「授权窗口数」：激活码可指定允许开启的窗口数量，超出的窗口无法启动任务并给出明确提示",
+    "窗口额度由服务端裁定，激活后每个窗口自动认领一个位置，无需手动配置"
   ],
   "fileSize": 467980
 };
@@ -271,19 +271,51 @@ function hmacHex(data) {
 }
 
 // ── 激活码签名数据 ──
-// v2：exp|iat|jti|uids             （旧格式，无 mode/max）
-// v3：exp|iat|jti|uids|mode|max    （新增 mode 与 max，两者都进签名防篡改）
+// v2：exp|iat|jti|uids                  （旧格式，无 mode/max）
+// v3：exp|iat|jti|uids|mode|max         （新增 mode 与 max，都进签名防篡改）
+// v4：exp|iat|jti|uids|mode|max|slots   （新增 slots：授权的窗口数量上限）
 //
-// ⚠ 关键：所有影响授权的字段都必须进签名。若 mode/max 不进签名，
-//   攻击者可以解出 payload、把 max 改成 999 再原样拼回去 —— 签名照样通过。
+// ⚠ 关键：所有影响授权的字段都必须进签名。若 mode/max/slots 不进签名，
+//   攻击者可以解出 payload、把 slots 改成 999 再原样拼回去 —— 签名照样通过。
+//
+// slots 语义（v4 新增）：这枚码允许「同时开几个程序窗口」，与 mode/uid 正交。
+//   · mode/uid 决定「哪些账号能用」，slots 决定「能用几个窗口」
+//   · 0 = 不限（未指定），1..SLOT_MAX = 上限
+//   · 执法靠服务端：客户端每个实例激活时上报自己的槽位号，超限即拒绝
 function codeSignData(p) {
   const uids = Array.isArray(p.uids) && p.uids.length
     ? p.uids.map(String)
     : (p.uid ? [String(p.uid)] : []);
+  if (Number(p.v) >= 4) {
+    return [p.exp, p.iat, p.jti || '', uids.join(','), p.mode || 'bound',
+      String(Number(p.max) || 0), String(Number(p.slots) || 0)].join('|');
+  }
   if (Number(p.v) >= 3) {
     return [p.exp, p.iat, p.jti || '', uids.join(','), p.mode || 'bound', String(Number(p.max) || 0)].join('|');
   }
   return p.exp + '|' + p.iat + '|' + (p.jti || '') + '|' + uids.join(',');
+}
+
+// ── 窗口额度（slots）──
+// SLOT_MAX 必须与客户端 electron-app/slot-lock.js 的 DEFAULT_MAX_SLOTS 一致：
+// 客户端物理上只能分配到 1..SLOT_MAX 号槽位，额度给再大也没意义。
+const SLOT_MAX = Number(process.env.SLOT_MAX) > 0 ? Number(process.env.SLOT_MAX) : 8;
+
+/**
+ * 归一化客户端上报的槽位号。
+ * 返回 0 表示「未上报 / 非法」—— 调用方据此**不做额度判定**（宽松放行）。
+ * 为什么宽松：老 EXE 没有槽位号注入（window.ptpNative.slot 不存在），
+ * 若把「未上报」也当超限，一开额度就会把无注入的客户端全部打死。
+ * 而额度要防的是「付费用户私下多开」，这类用户跑的一定是正规 EXE。
+ * @param {*} v
+ * @returns {number} 0 或 1..SLOT_MAX
+ */
+function normSlot(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!/^[0-9]{1,3}$/.test(s)) return 0;
+  const n = parseInt(s, 10);
+  if (n <= 0 || n > SLOT_MAX) return 0;
+  return n;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -417,6 +449,8 @@ app.get(['/', '/health'], (req, res) => {
     bannedUidCount: BLACKLIST_UIDS.length + runtimeBannedUids.size,
     bannedCodeCount: BLACKLIST.length,
     minPayloadVersion: MIN_PAYLOAD_VERSION || null,
+    // 窗口额度：客户端槽位号上限（= 客户端 slot-lock 的 DEFAULT_MAX_SLOTS）
+    slotMax: SLOT_MAX,
   });
 });
 
@@ -448,6 +482,8 @@ app.post('/verify', async (req, res) => {
     const body = req.body || {};
     const uid = normUid(body.uid);
     const code = String(body.code || '').trim();
+    // 客户端实例的槽位号（1..SLOT_MAX）；老 EXE 不带 ⇒ 0 ⇒ 不做额度判定
+    const slot = normSlot(body.slot);
 
     if (!uid) return res.json({ ok: false, error: '缺少或无效的账号 uid' });
     if (!code) return res.json({ ok: false, error: '请输入激活码' });
@@ -463,7 +499,7 @@ app.post('/verify', async (req, res) => {
     if (!payload || !payload.v || !payload.exp || !payload.iat || !payload.sig) {
       return res.json({ ok: false, error: '激活码缺少必要字段' });
     }
-    if (Number(payload.v) !== 2 && Number(payload.v) !== 3) {
+    if (Number(payload.v) !== 2 && Number(payload.v) !== 3 && Number(payload.v) !== 4) {
       return res.json({ ok: false, error: '不支持的激活码版本' });
     }
 
@@ -518,7 +554,24 @@ app.post('/verify', async (req, res) => {
       return res.json({ ok: false, error: '激活码适用范围无效' });
     }
 
-    // 6. 激活次数上限（仅当 max > 0；mode=any 时最常用）
+    // 6a. 窗口额度（按「同时开几个程序窗口」授权）
+    // 这是「卖几个窗口」的执法点：客户端每个实例激活时上报自己的槽位号，
+    // 超出额度直接拒绝 —— 第 N+1 个窗口拿不到 token，任务起不来。
+    // slot=0 表示「客户端没上报」（老 EXE 无注入），宽松放行，见 normSlot 注释。
+    // ⚠ 必须放在 6b 之前：否则超限被拒的那次激活会白白吃掉一个账号额度。
+    const slots = Number(payload.slots) || 0;
+    if (slots > 0 && slot > slots) {
+      console.log('[verify] ⛔ 拒绝：超出窗口额度 slot=' + slot + '/' + slots +
+        ' uid=' + uid + ' jti=' + (payload.jti || '-') + ' ip=' + ip);
+      return res.json({
+        ok: false, slotLimit: true,
+        slot: slot, maxSlots: slots,
+        error: '此激活码仅授权 ' + slots + ' 个程序窗口，当前已是第 ' + slot +
+          ' 个。如需更多窗口，请联系管理员升级授权。',
+      });
+    }
+
+    // 6b. 激活次数上限（仅当 max > 0；mode=any 时最常用）
     const max = Number(payload.max) || 0;
     if (max > 0 && payload.jti) {
       const bound = await stateGet(payload.jti);
@@ -541,6 +594,8 @@ app.post('/verify', async (req, res) => {
       hardExp: hardExp,
       jti: payload.jti || '',
       mode: mode,
+      // 窗口额度随 token 走：/renew 时用它复核客户端上报的槽位号
+      maxSlots: slots,
       v: 1,
     };
     const token = signToken(claims);
@@ -561,6 +616,9 @@ app.post('/verify', async (req, res) => {
       hardExp: hardExp,
       expireMs: hardExp,
       expireUtc: new Date(hardExp).toISOString(),
+      // 窗口额度（0 = 不限）—— 客户端据此在启动时提示「本码只授权 N 个窗口」
+      maxSlots: slots,
+      slot: slot,
     });
   } catch (e) {
     return res.json({ ok: false, error: '服务器错误：' + (e && e.message ? e.message : String(e)) });
@@ -592,6 +650,9 @@ app.post('/renew', (req, res) => {
     const token = String(body.token || '').trim();
     if (!token) return res.json({ ok: false, error: '缺少 token' });
 
+    // 客户端实例的槽位号（1..SLOT_MAX）；老 EXE 不带 ⇒ 0 ⇒ 不做额度判定
+    const slot = normSlot(body.slot);
+
     const claims = verifyToken(token);
     if (!claims) {
       return res.json({ ok: false, error: 'token 无效', invalid: true });
@@ -619,6 +680,22 @@ app.post('/renew', (req, res) => {
       });
     }
 
+    // ── 窗口额度复核 ──
+    // 纵深防御：激活时已卡过一道，正常情况走到这里必然在额度内。
+    // 这一道拦的是「客户端本地缓存被改大后继续要 token」以及
+    // 「管理员事后调小额度」两种场景。返回 invalid 是权威判定，客户端会停机。
+    const maxSlots = Number(claims.maxSlots) || 0;
+    if (maxSlots > 0 && slot > maxSlots) {
+      console.log('[renew] ⛔ 拒绝：超出窗口额度 slot=' + slot + '/' + maxSlots +
+        ' uid=' + claims.uid + ' ip=' + ip);
+      return res.json({
+        ok: false, invalid: true, slotLimit: true,
+        slot: slot, maxSlots: maxSlots,
+        error: '此激活码仅授权 ' + maxSlots + ' 个程序窗口，当前已是第 ' + slot +
+          ' 个。如需更多窗口，请联系管理员升级授权。',
+      });
+    }
+
     const tokenExp = Math.min(claims.hardExp, now + TOKEN_TTL_HOURS * 3600 * 1000);
     const next = signToken({
       uid: claims.uid,
@@ -627,6 +704,7 @@ app.post('/renew', (req, res) => {
       hardExp: claims.hardExp,
       jti: claims.jti,
       mode: claims.mode,
+      maxSlots: maxSlots,
       v: 1,
     });
 
@@ -637,6 +715,9 @@ app.post('/renew', (req, res) => {
       tokenExp: tokenExp,
       hardExp: claims.hardExp,
       expireUtc: new Date(claims.hardExp).toISOString(),
+      // 窗口额度（0 = 不限）—— 客户端每次续期都会刷新本地缓存的额度
+      maxSlots: maxSlots,
+      slot: slot,
       // 强制升级 + 公告（未配置时为 undefined，客户端会忽略）
       minVersion: MIN_PAYLOAD_VERSION || undefined,
       notice: PAYLOAD_NOTICE || undefined,
