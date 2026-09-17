@@ -527,7 +527,14 @@ function seatStatCached() {
     }
     return { machines: machines, codes: codes };
   }
-  if (!_seatStat.busy && Date.now() - _seatStat.at > 5 * 60 * 1000) _refreshSeatStat();
+  // 后台刷新**必须吞掉异常**：Node 22 里未处理的 Promise 拒绝会**直接终止进程**，
+  // 而这个刷新是「顺手统计」，绝不能因为一次 redis 抖动把整个服务带下去。
+  // （_refreshSeatStat 内部的两处 fetch 已有 try/catch，这里是第二道保险。）
+  if (!_seatStat.busy && Date.now() - _seatStat.at > 5 * 60 * 1000) {
+    _refreshSeatStat().catch((e) => {
+      console.warn('[state] 席位统计刷新失败（不影响服务）:', e && e.message);
+    });
+  }
   return _seatStat.at ? { machines: _seatStat.machines, codes: _seatStat.codes } : null;
 }
 
