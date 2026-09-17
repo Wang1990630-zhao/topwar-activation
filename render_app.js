@@ -31,18 +31,20 @@ const BOOTED_AT = new Date().toISOString();
  * 1. 【密钥只在服务端】客户端不再持有 SHARED_SECRET，也不再自己验签。
  *    /verify 通过后签发一枚短期 opaque token，客户端只存这枚 token。
  *
- * 2. 【白名单 = 限定"人"】WHITELIST_UIDS 列出允许使用白名单型激活码的账号。
- *    注意：白名单不是"免码直通"——白名单里的人仍然需要一张有效激活码
- *    （白名单限人，激活码限时长，两者叠加）。
+ * 2. 【v5：机器席位制】授权维度的主体是 **mid（机器指纹，32 位 hex）**。
+ *    激活码携带 `machines`（最多几台机器）与 `slots`（每台几个窗口）。
+ *    服务端为每枚码维护一张**席位表**（key = ptp:act:<jti>）：
+ *      mid 已在表     → 放行（重装 / 清缓存不吃席位）
+ *      mid 不在且未满 → 占一席
+ *      mid 不在且已满 → 拒绝（machineLimit）
+ *    machines=1 即「首次激活绑机器」。uid 降级为**审计字段**（席位表 uidAlias）。
  *
- * 3. 【激活码三种适用范围】由码自身携带的 mode 决定：
- *      bound — 只能被 uids 里列出的账号使用（精确定投）
- *      wl    — 只能被白名单里的账号使用（白名单 + 码 双绑）
- *      any   — 任意账号可用（通用码，可配合 max 限制激活数量）
+ * 3. 【已废弃】白名单（wl）与「适用范围 mode / uids / max」在 v5 全部移除 ——
+ *    原三模式 bound / wl / any 不再存在，授权只由 mid 席位决定（v5 §2.3 硬切）。
  *
- * 4. 【激活次数上限】mode=any 且 max>0 时，服务端记住该码已激活过哪些账号，
- *    达到上限后拒绝新账号。同一账号重复激活不消耗额度。
- *    存储后端：内存（默认，重启丢失）/ Upstash Redis（配置后持久）。
+ * 4. 【席位表持久化】上表存于内存（默认，**重启即丢 ⇒ 席位限制失效**）
+ *    或 Upstash Redis（配置 UPSTASH_REDIS_REST_URL/TOKEN 后持久）。
+ *    ⚠ 生产必须配 Redis，否则 machines 限制形同虚设（v5 §11 R1，P0 阻塞项）。
  *
  * 5. 【fail-closed】密钥未配置、服务端不可用 → 一律拒绝，绝不放行。
  *
@@ -192,21 +194,31 @@ const BLACKLIST = [
 //     且这是服务端判定，用户改自己机器上的任何代码都绕不过去。
 //
 // 两级设计（对应两种使用场景）：
-//   · BLACKLIST_UIDS   —— 环境变量，永久封禁。改 Render → Environment 后
-//                         自动重新部署（1-2 分钟）。名单不进 git 历史。
-//   · runtimeBannedUids —— 运行时集合，通过 /__admin/ban 即时添加。
+//   ⚠️ v5 起「按人封禁」的主维度是 **mid（机器指纹）**，不再是 uid。
+//   · BLACKLIST_MIDS    —— 环境变量，永久封禁。改 Render → Environment 后
+//                          自动重新部署（1-2 分钟）。名单不进 git 历史。
+//   · runtimeBannedMids —— 运行时集合，通过 /__admin/ban 即时添加。
 //                          **用于「发现泄露后立刻止血」，不必等部署**。
 //                          代价是进程重启即清空（Render 免费版会不定期重启），
-//                          所以止血之后要记得把 uid 补进环境变量做永久封禁。
+//                          所以止血之后要记得把 mid 补进环境变量做永久封禁。
+//   · BLACKLIST_UIDS    —— 保留为**可选叠加维度**（v5 §6.2：uid 降级为审计字段）。
+const BLACKLIST_MIDS = parseMidList(process.env.BLACKLIST_MIDS);
 const BLACKLIST_UIDS = parseUidList(process.env.BLACKLIST_UIDS);
-const runtimeBannedUids = new Set();
+const runtimeBannedMids = new Set();
 
-/** 该 uid 是否被封禁（两级任一命中即封） */
+/** 该 mid 是否被封禁（两级任一命中即封）—— v5 主执法维度 */
+function isMidBanned(mid) {
+  const m = normMid(mid);
+  if (!m) return false;
+  if (BLACKLIST_MIDS.indexOf(m) >= 0) return true;
+  return runtimeBannedMids.has(m);
+}
+
+/** uid 维度封禁 —— 可选叠加（v5 §6.2：uid 降级为审计字段，不再单独执法） */
 function isUidBanned(uid) {
   const u = normUid(uid);
   if (!u) return false;
-  if (BLACKLIST_UIDS.indexOf(u) >= 0) return true;
-  return runtimeBannedUids.has(u);
+  return BLACKLIST_UIDS.indexOf(u) >= 0;
 }
 
 // ── 启动自检（把配置状态打在日志里，部署后一眼可见）──
@@ -215,16 +227,16 @@ if (!SHARED_SECRET) {
   console.error('        请在 Render → Environment 添加 SHARED_SECRET 后重新部署。');
 }
 console.log('[boot] 授权 token 有效期: ' + TOKEN_TTL_HOURS + ' 小时');
-console.log('[boot] 白名单账号数: ' + WHITELIST_UIDS.length + (WHITELIST_UIDS.length ? ' (' + WHITELIST_UIDS.join(', ') + ')' : ''));
+console.log('[boot] 授权模型: v5 机器席位制（白名单 wl 模式已废弃，WHITELIST_UIDS 不再参与判定）');
 console.log('[boot] 激活计数存储: ' + STATE_BACKEND + (STATE_BACKEND === 'memory' ? '（重启会丢失计数 —— 如需持久请配置 UPSTASH_REDIS_REST_URL/TOKEN）' : ''));
 console.log('[boot] admin 端点: ' + (ADMIN_PIN ? '已启用' : '未配置 ADMIN_PIN，已整体关闭'));
 console.log('[boot] 载荷目录: ' + PAYLOAD_DIR +
   '（manifest=' + (fs.existsSync(PAYLOAD_MANIFEST_FILE) ? '有' : '缺失！') +
   ' enc=' + (fs.existsSync(PAYLOAD_ENC_FILE) ? '有' : '缺失！') + '）');
 console.log('[boot] /payload/* token 门禁: ' + (PAYLOAD_TOKEN_GATE ? '已启用' : '关闭（公开可下载，.enc 本身不可读）'));
-console.log('[boot] 账号黑名单(按人): 环境变量 ' + BLACKLIST_UIDS.length + ' 个' +
-  (BLACKLIST_UIDS.length ? ' (' + BLACKLIST_UIDS.join(', ') + ')' : '') +
-  ' + 运行时 ' + runtimeBannedUids.size + ' 个');
+console.log('[boot] 机器黑名单(mid, 主维度): 环境变量 ' + BLACKLIST_MIDS.length + ' 个' +
+  ' + 运行时 ' + runtimeBannedMids.size + ' 个');
+console.log('[boot] 账号黑名单(uid, 审计维度): ' + BLACKLIST_UIDS.length + ' 个');
 console.log('[boot] 激活码黑名单(按码): ' + BLACKLIST.length + ' 个');
 console.log('[boot] 强制升级: ' + (MIN_PAYLOAD_VERSION ? '★已启用，最低载荷版本 v' + MIN_PAYLOAD_VERSION : '未启用（正常）'));
 console.log('[boot] 全服公告: ' + (PAYLOAD_NOTICE ? '已设置（' + PAYLOAD_NOTICE.length + ' 字）' : '未设置'));
@@ -234,9 +246,31 @@ console.log('[boot] 全服公告: ' + (PAYLOAD_NOTICE ? '已设置（' + PAYLOAD
 // ═══════════════════════════════════════════════════════════
 
 // 规范化 uid：必须是 5-20 位纯数字，否则视为无效
+// v5 起 uid 降级为**审计字段**（写进席位表 uidAlias），不再参与授权判定
 function normUid(x) {
   const s = String(x == null ? '' : x).trim();
   return /^[0-9]{5,20}$/.test(s) ? s : '';
+}
+
+// 规范化 mid（机器指纹）：v5 新增，必须是 32 位小写 hex，否则视为无效
+// 算法见《授权模型v5_机器绑定设计》§4.2：sha256(SALT|pickRaw()).slice(0,32)
+function normMid(x) {
+  const s = String(x == null ? '' : x).trim().toLowerCase();
+  return /^[0-9a-f]{32}$/.test(s) ? s : '';
+}
+
+// 解析逗号/分号/空格分隔的 mid 列表（去重）
+function parseMidList(raw) {
+  const seen = Object.create(null);
+  const out = [];
+  String(raw || '').split(/[,;，；\s]+/).forEach((p) => {
+    const s = normMid(p);
+    if (!s) return;
+    if (seen[s]) return;
+    seen[s] = 1;
+    out.push(s);
+  });
+  return out;
 }
 
 // 解析逗号/分号/空格分隔的 uid 列表（去重）
@@ -271,18 +305,26 @@ function hmacHex(data) {
 }
 
 // ── 激活码签名数据 ──
-// v2：exp|iat|jti|uids                  （旧格式，无 mode/max）
-// v3：exp|iat|jti|uids|mode|max         （新增 mode 与 max，都进签名防篡改）
-// v4：exp|iat|jti|uids|mode|max|slots   （新增 slots：授权的窗口数量上限）
+// v2：exp|iat|jti|uids                    （旧格式，无 mode/max）
+// v3：exp|iat|jti|uids|mode|max           （新增 mode 与 max，都进签名防篡改）
+// v4：exp|iat|jti|uids|mode|max|slots     （新增 slots：授权的窗口数量上限）
+// v5：exp|iat|jti|machines|slots|5        （★ 机器席位制；uids/mode/max 全部废弃）
 //
-// ⚠ 关键：所有影响授权的字段都必须进签名。若 mode/max/slots 不进签名，
-//   攻击者可以解出 payload、把 slots 改成 999 再原样拼回去 —— 签名照样通过。
+// ⚠ 关键：所有影响授权的字段都必须进签名。若不进签名，
+//   攻击者可以解出 payload、把 machines/slots 改成 999 再原样拼回去 —— 签名照样通过。
 //
-// slots 语义（v4 新增）：这枚码允许「同时开几个程序窗口」，与 mode/uid 正交。
-//   · mode/uid 决定「哪些账号能用」，slots 决定「能用几个窗口」
+// slots 语义（v4 新增）：这枚码允许「同时开几个程序窗口」，与「哪些机器能用」正交。
+//   · machines 决定「能用几台机器」，slots 决定「每台能用几个窗口」
 //   · 0 = 不限（未指定），1..SLOT_MAX = 上限
 //   · 执法靠服务端：客户端每个实例激活时上报自己的槽位号，超限即拒绝
+//
+// v5 末尾显式加 '|5'：将来 v6 若增加字段变成 7 段，machines=1/slots=0 的 v5 串
+// 不会与某个 v6 串意外重合（见《授权模型v5》§2.2）。
 function codeSignData(p) {
+  if (Number(p.v) >= 5) {
+    return [p.exp, p.iat, p.jti || '',
+      String(Number(p.machines) || 0), String(Number(p.slots) || 0), '5'].join('|');
+  }
   const uids = Array.isArray(p.uids) && p.uids.length
     ? p.uids.map(String)
     : (p.uid ? [String(p.uid)] : []);
@@ -346,7 +388,8 @@ function verifyToken(token) {
   if (hmacHex(p).slice(0, 16) !== sig) return null;
   let claims;
   try { claims = JSON.parse(base64urlDecode(p)); } catch (e) { return null; }
-  if (!claims || !claims.uid || !claims.exp || !claims.hardExp) return null;
+  // v5：token 主体是机器指纹 mid（不再是 uid）⇒ 旧 token 自然失效（硬切，见 v5 §2.3）
+  if (!claims || !claims.mid || !claims.exp || !claims.hardExp) return null;
   return claims;
 }
 
@@ -369,7 +412,9 @@ async function stateGet(jti) {
       const j = await r.json();
       if (j && typeof j.result === 'string' && j.result) {
         const arr = JSON.parse(j.result);
-        return Array.isArray(arr) ? arr.map(String) : [];
+        // ⚠ v5 修正：这里原为 arr.map(String)，会把席位**对象**数组毁成 "[object Object]"。
+        //   现在原样返回，由调用方按元素类型判断（席位判定只认对象元素）。
+        return Array.isArray(arr) ? arr : [];
       }
       return [];
     } catch (e) {
@@ -433,20 +478,34 @@ function clientIp(req) {
 // ═══════════════════════════════════════════════════════════
 
 app.get(['/', '/health'], (req, res) => {
+  // 机器席位总数（只读统计）—— memory 后端可直接遍历；redis 后端不做全库 SCAN，
+  // 报 null 表示「按需查询」（席位按 jti 分散存储，全扫成本高且无必要）。
+  let boundMachines = null;
+  if (STATE_BACKEND !== 'redis') {
+    let n = 0;
+    for (const arr of memStore.values()) {
+      if (Array.isArray(arr)) n += arr.filter((s) => s && typeof s === 'object' && s.mid).length;
+    }
+    boundMachines = n;
+  }
+
   res.json({
     ok: true,
     service: 'topwar-activation',
     version: _MANIFEST.version,
     secretConfigured: !!SHARED_SECRET,
-    whitelistCount: WHITELIST_UIDS.length,
+    // ★ v5：授权模型标识 + 席位统计（远程确认改造是否生效）
+    authModel: 'v5-machine-seats',
     stateBackend: STATE_BACKEND,
+    boundMachines: boundMachines,
     bootedAt: BOOTED_AT,
     // ── 防护状态（2026-09-16 新增）──
     // 放在 /health 里是为了「不用 ADMIN_PIN 也能远程确认配置是否生效」：
-    // 部署完 curl 一下就知道门禁开没开、封了几个号，不必去翻 Render 日志。
-    // 只报数量不报具体 uid —— 数量不敏感，uid 列表才敏感。
+    // 部署完 curl 一下就知道门禁开没开、封了几台机器，不必去翻 Render 日志。
+    // 只报数量不报具体 mid/uid —— 数量不敏感，名单才敏感。
     payloadGate: PAYLOAD_TOKEN_GATE ? 'on' : 'off',
-    bannedUidCount: BLACKLIST_UIDS.length + runtimeBannedUids.size,
+    bannedMidCount: BLACKLIST_MIDS.length + runtimeBannedMids.size,
+    bannedUidCount: BLACKLIST_UIDS.length,
     bannedCodeCount: BLACKLIST.length,
     minPayloadVersion: MIN_PAYLOAD_VERSION || null,
     // 窗口额度：客户端槽位号上限（= 客户端 slot-lock 的 DEFAULT_MAX_SLOTS）
@@ -455,15 +514,19 @@ app.get(['/', '/health'], (req, res) => {
 });
 
 // ═══════════════════════════════════════════════════════════
-// POST /verify — 激活码校验 + 签发授权 token
+// POST /verify — 激活码校验 + 签发授权 token（★ v5：机器席位制）
 //
-// 入参：{ uid: string, code: string }
-// 出参：{ ok:true, token, tokenExp, hardExp, expireUtc, mode, uid }
-//      或 { ok:false, error, expired? }
+// 入参：{ mid: string, code: string, slot?: number, uid?: string }
+//       mid = 32 位 hex 机器指纹（**必填**）；uid 降级为可选审计字段
+// 出参：{ ok:true, token, tokenExp, hardExp, expireUtc, mid, maxSlots, machineCount }
+//      或 { ok:false, error, expired?, revoked?, machineLimit?, slotLimit? }
 //
 // 判定顺序（顺序即安全）：
-//   密钥就绪 → 限流 → 字段校验 → 解码 → 验签 → 黑名单 → 过期
-//     → 适用范围（mode）→ 次数上限 → 签发 token
+//   密钥就绪 → 限流 → 字段校验 → 解码 → 验签 → 码黑名单 → mid 黑名单 → 过期
+//     → 窗口额度（slots）→ 机器席位（machines）→ 签发 token
+//
+// ⚠ 顺序不可换：窗口额度（6a）必须在机器席位（6b）**之前**，
+//   否则超窗口额度被拒的那次会白吃一个机器席位（v5 §7 S8 注）。
 // ═══════════════════════════════════════════════════════════
 
 app.post('/verify', async (req, res) => {
@@ -480,12 +543,14 @@ app.post('/verify', async (req, res) => {
     }
 
     const body = req.body || {};
+    // v5：主维度是机器指纹 mid（必填）；uid 降级为可选审计字段（写进席位表 uidAlias）
+    const mid = normMid(body.mid);
     const uid = normUid(body.uid);
     const code = String(body.code || '').trim();
     // 客户端实例的槽位号（1..SLOT_MAX）；老 EXE 不带 ⇒ 0 ⇒ 不做额度判定
     const slot = normSlot(body.slot);
 
-    if (!uid) return res.json({ ok: false, error: '缺少或无效的账号 uid' });
+    if (!mid) return res.json({ ok: false, error: '缺少或无效的设备标识（mid）' });
     if (!code) return res.json({ ok: false, error: '请输入激活码' });
 
     // 1. 解码
@@ -499,11 +564,12 @@ app.post('/verify', async (req, res) => {
     if (!payload || !payload.v || !payload.exp || !payload.iat || !payload.sig) {
       return res.json({ ok: false, error: '激活码缺少必要字段' });
     }
-    if (Number(payload.v) !== 2 && Number(payload.v) !== 3 && Number(payload.v) !== 4) {
-      return res.json({ ok: false, error: '不支持的激活码版本' });
+    // v5 硬切：只接受 v5 码（v2–v4 分支在 codeSignData 里保留但不再走到，见 v5 §2.3）
+    if (Number(payload.v) !== 5) {
+      return res.json({ ok: false, error: '不支持的激活码版本（本服务仅接受 v5 机器席位码）' });
     }
 
-    // 2. 验签（v2/v3 使用不同签名串，见 codeSignData）
+    // 2. 验签（签名串见 codeSignData；v5 = exp|iat|jti|machines|slots|5）
     const expectedSig = hmacHex(codeSignData(payload)).slice(0, 16);
     if (payload.sig !== expectedSig) {
       return res.json({ ok: false, error: '签名校验失败：激活码无效或被篡改' });
@@ -514,14 +580,16 @@ app.post('/verify', async (req, res) => {
       return res.json({ ok: false, error: '此激活码已被吊销' });
     }
 
-    // 3b. 账号黑名单（按「人」封禁）—— 与上面的 jti 是两个独立维度
+    // 3b. 机器黑名单（按「机器」封禁）—— v5 主执法维度，与上面的 jti 相互独立
     // 放在这里而不是更早：先让「码本身无效」的错误优先报出来，
-    // 免得被吊销的码在黑名单账号上试的时候，提示语误导成「账号被停用」。
-    if (isUidBanned(uid)) {
-      console.log('[verify] ⛔ 拒绝：账号已被封禁 uid=' + uid + ' ip=' + ip);
+    // 免得被吊销的码在黑名单机器上试的时候，提示语误导成「设备被停用」。
+    // uid 维度降级为可选叠加（v5 §6.2）：只在客户端显式上报了 uid 时才查。
+    if (isMidBanned(mid) || (uid && isUidBanned(uid))) {
+      console.log('[verify] ⛔ 拒绝：设备或账号已被封禁 mid=' + mid.slice(0, 8) +
+        ' uid=' + (uid || '-') + ' ip=' + ip);
       return res.json({
         ok: false, revoked: true,
-        error: '此账号已被停用，请联系管理员',
+        error: '此设备已被停用，请联系管理员',
       });
     }
 
@@ -535,24 +603,8 @@ app.post('/verify', async (req, res) => {
       return res.json({ ok: false, expired: true, error: '激活码已过期' });
     }
 
-    // 5. 适用范围
-    const uids = Array.isArray(payload.uids) && payload.uids.length
-      ? payload.uids.map(String)
-      : (payload.uid ? [String(payload.uid)] : []);
-    // v2 码没有 mode 字段：有绑定 uid 视为 bound，无绑定视为 any
-    const mode = payload.mode || (uids.length ? 'bound' : 'any');
-
-    if (mode === 'bound') {
-      if (uids.indexOf(uid) < 0) {
-        return res.json({ ok: false, error: '此激活码未绑定当前账号' });
-      }
-    } else if (mode === 'wl') {
-      if (WHITELIST_UIDS.indexOf(uid) < 0) {
-        return res.json({ ok: false, error: '此激活码仅限白名单账号使用' });
-      }
-    } else if (mode !== 'any') {
-      return res.json({ ok: false, error: '激活码适用范围无效' });
-    }
+    // 5. 适用范围 —— v5 整段删除（mode / uids / wl 全部废弃，见 v5 §7 S6）
+    // 现在「谁能用」只由 mid 席位决定，不再有「账号绑定 / 白名单」两种模式。
 
     // 6a. 窗口额度（按「同时开几个程序窗口」授权）
     // 这是「卖几个窗口」的执法点：客户端每个实例激活时上报自己的槽位号，
@@ -571,46 +623,71 @@ app.post('/verify', async (req, res) => {
       });
     }
 
-    // 6b. 激活次数上限（仅当 max > 0；mode=any 时最常用）
-    const max = Number(payload.max) || 0;
-    if (max > 0 && payload.jti) {
-      const bound = await stateGet(payload.jti);
-      if (bound.indexOf(uid) < 0) {
-        if (bound.length >= max) {
-          return res.json({ ok: false, error: '此激活码已达激活上限（' + max + ' 个账号）' });
+    // 6b. 机器席位判定（v5；取代原「激活次数上限」）
+    // 席位表 key 仍是 ptp:act:<jti>，但存的是**对象数组**（不再是 uid 数组）：
+    //   [{ mid, firstSeen, lastSeen, lastIp, uidAlias }]
+    // 三条路径（v5 §6.1）：
+    //   mid 已在表     → 老机器，不占新席位（重装 / 清缓存都走这条 ⇒ 不吃席位）
+    //   mid 不在且未满 → 占一席
+    //   mid 不在且已满 → 拒绝（machineLimit）
+    // machines=1 时自然退化成「首次激活绑机器」—— 不需要额外代码。
+    const machines = Number(payload.machines) || 0;
+    let machineCount = 0;
+    if (payload.jti) {
+      const rawSeats = await stateGet(payload.jti);
+      // 只认对象元素：旧格式（字符串数组）等同空表，不会误判成「席位已满」
+      const seats = (Array.isArray(rawSeats) ? rawSeats : [])
+        .filter((s) => s && typeof s === 'object' && s.mid);
+      const hit = seats.filter((s) => s.mid === mid)[0];
+      if (hit) {
+        hit.lastSeen = now;
+        hit.lastIp = ip;
+        if (uid) hit.uidAlias = uid;
+      } else {
+        if (machines > 0 && seats.length >= machines) {
+          console.log('[verify] ⛔ 拒绝：机器席位已满 mid=' + mid.slice(0, 8) +
+            ' jti=' + payload.jti + ' seats=' + seats.length + '/' + machines + ' ip=' + ip);
+          return res.json({
+            ok: false, machineLimit: true,
+            machineCount: seats.length, maxMachines: machines,
+            error: '此激活码已绑定 ' + machines + ' 台设备，本机不在授权范围内。如需换机，请联系管理员解绑。',
+          });
         }
-        bound.push(uid);
-        await stateSet(payload.jti, bound);
-        console.log('[verify] 次数上限 ' + bound.length + '/' + max + ' jti=' + payload.jti);
+        seats.push({ mid: mid, firstSeen: now, lastSeen: now, lastIp: ip, uidAlias: uid || null });
+        console.log('[verify] 新占机器席位 ' + seats.length + '/' + (machines || '不限') +
+          ' jti=' + payload.jti + ' mid=' + mid.slice(0, 8));
       }
+      await stateSet(payload.jti, seats);
+      machineCount = seats.length;
     }
 
-    // 7. 签发短期 token
+    // 7. 签发短期 token（claims 主体 = mid）
     const tokenExp = Math.min(hardExp, now + TOKEN_TTL_HOURS * 3600 * 1000);
     const claims = {
-      uid: uid,
+      mid: mid,                 // ★ v5：token 绑死这台机器的指纹（/renew 会比对该值）
       iat: now,
       exp: tokenExp,
       hardExp: hardExp,
       jti: payload.jti || '',
-      mode: mode,
       // 窗口额度随 token 走：/renew 时用它复核客户端上报的槽位号
       maxSlots: slots,
-      v: 1,
+      machineCount: machineCount,
+      v: 2,
     };
     const token = signToken(claims);
 
     // 审计日志（溯源）—— 万一日后发现载荷被转发、或有人倒卖，这行能圈出
-    // 「哪个码、哪个账号、什么时候、从哪个 IP 激活的」。Render 日志可检索，
-    // 所以即使没有持久存储，事后也查得到。
-    console.log('[verify] ok uid=' + uid + ' mode=' + mode +
+    // 「哪个码、哪台机器、什么时候、从哪个 IP 激活的」。Render 日志可检索，
+    // 所以即使没有持久存储，事后也查得到。uid 只作审计别名，**不参与判定**。
+    console.log('[verify] ok mid=' + mid.slice(0, 8) + ' uid=' + (uid || '-') +
       ' jti=' + (payload.jti || '-') + ' ip=' + ip +
+      ' 席位=' + machineCount + '/' + (machines || '不限') +
       ' 到期=' + new Date(hardExp).toISOString());
 
     return res.json({
       ok: true,
-      uid: uid,
-      mode: mode,
+      mid: mid,
+      uid: uid || null,
       token: token,
       tokenExp: tokenExp,
       hardExp: hardExp,
@@ -619,6 +696,8 @@ app.post('/verify', async (req, res) => {
       // 窗口额度（0 = 不限）—— 客户端据此在启动时提示「本码只授权 N 个窗口」
       maxSlots: slots,
       slot: slot,
+      machineCount: machineCount,
+      maxMachines: machines,
     });
   } catch (e) {
     return res.json({ ok: false, error: '服务器错误：' + (e && e.message ? e.message : String(e)) });
@@ -626,13 +705,16 @@ app.post('/verify', async (req, res) => {
 });
 
 // ═══════════════════════════════════════════════════════════
-// POST /renew — 静默续期（滚动签发新 token）
+// POST /renew — 静默续期（滚动签发新 token）★ v5
 //
-// 入参：{ token }
-// 出参：{ ok:true, token, tokenExp, hardExp } 或 { ok:false, error, expired?, revoked? }
+// 入参：{ token, mid, slot? }
+// 出参：{ ok:true, token, tokenExp, hardExp }
+//      或 { ok:false, error, expired?, revoked?, invalid? }
 //
-// 续期时重新校验黑名单 —— 这是「吊销」能在有限时间内生效的唯一机制。
-// 续期不能越过 hardExp（激活码的绝对到期时间）。
+// 判定顺序：验 token → 到期 → 码黑名单 → mid 黑名单 → ★mid 一致性 → 窗口额度 → 签新 token
+//   · ★mid 一致性 = v5 的核心执法点（token 绑机器 ⇒ 转发 token 无效）
+//   · 续期时重新校验黑名单 —— 这是「吊销」能在有限时间内生效的唯一机制。
+//   · 续期不能越过 hardExp（激活码的绝对到期时间）。
 // ═══════════════════════════════════════════════════════════
 
 app.post('/renew', (req, res) => {
@@ -669,14 +751,31 @@ app.post('/renew', (req, res) => {
       return res.json({ ok: false, error: '此激活码已被吊销', revoked: true });
     }
 
-    // 账号黑名单（按「人」封禁）—— 这是「远程击杀」的执行点。
+    // 机器黑名单（按「机器」封禁）—— 这是「远程击杀」的执行点（v5 主维度）。
     // 返回 revoked 而不是 invalid：客户端把 revoked 当作「权威判定」，
     // 立即停机且不重试（invalid 也是权威判定，但语义上 revoked 更准确）。
-    if (isUidBanned(claims.uid)) {
-      console.log('[renew] ⛔ 拒绝：账号已被封禁 uid=' + claims.uid + ' ip=' + ip);
+    if (isMidBanned(claims.mid) || (claims.uid && isUidBanned(claims.uid))) {
+      console.log('[renew] ⛔ 拒绝：设备或账号已被封禁 mid=' +
+        String(claims.mid || '-').slice(0, 8) + ' ip=' + ip);
       return res.json({
         ok: false, revoked: true,
-        error: '此账号已被停用，请联系管理员',
+        error: '此设备已被停用，请联系管理员',
+      });
+    }
+
+    // ── ★ v5 核心：mid 一致性复核（S12）──
+    // token 里签了 mid，客户端续期时必须上报**同一台机器**的指纹。
+    // 这一条让「客户 A 把自己的 token 复制给客户 B」直接失效：
+    // B 的 mid 不同 ⇒ 比对失败 ⇒ 返回 invalid（权威判定，客户端停机）。
+    // ⚠ 天花板：防不住「反编译 EXE 把 mid 硬编码成常量」——那种情况只能靠
+    //   「同 mid 多网段」告警发现，不自动封（v5 §5.3）。
+    const reqMid = normMid(body.mid);
+    if (!reqMid || reqMid !== claims.mid) {
+      console.log('[renew] ⛔ 拒绝：mid 不一致 req=' + String(reqMid || '-').slice(0, 8) +
+        ' token=' + String(claims.mid || '-').slice(0, 8) + ' ip=' + ip);
+      return res.json({
+        ok: false, invalid: true,
+        error: '设备标识与授权不一致，请重新激活',
       });
     }
 
@@ -687,7 +786,7 @@ app.post('/renew', (req, res) => {
     const maxSlots = Number(claims.maxSlots) || 0;
     if (maxSlots > 0 && slot > maxSlots) {
       console.log('[renew] ⛔ 拒绝：超出窗口额度 slot=' + slot + '/' + maxSlots +
-        ' uid=' + claims.uid + ' ip=' + ip);
+        ' mid=' + String(claims.mid || '-').slice(0, 8) + ' ip=' + ip);
       return res.json({
         ok: false, invalid: true, slotLimit: true,
         slot: slot, maxSlots: maxSlots,
@@ -698,19 +797,20 @@ app.post('/renew', (req, res) => {
 
     const tokenExp = Math.min(claims.hardExp, now + TOKEN_TTL_HOURS * 3600 * 1000);
     const next = signToken({
-      uid: claims.uid,
+      mid: claims.mid,                    // ★ v5：续期后 token 仍绑同一台机器
       iat: now,
       exp: tokenExp,
       hardExp: claims.hardExp,
       jti: claims.jti,
-      mode: claims.mode,
       maxSlots: maxSlots,
-      v: 1,
+      machineCount: Number(claims.machineCount) || 0,
+      v: 2,
     });
 
     return res.json({
       ok: true,
-      uid: claims.uid,
+      mid: claims.mid,
+      uid: claims.uid || null,
       token: next,
       tokenExp: tokenExp,
       hardExp: claims.hardExp,
@@ -780,11 +880,11 @@ function payloadGatePass(req, res) {
     res.status(401).json({ ok: false, error: 'invalid_token' });
     return false;
   }
-  // 账号黑名单（2026-09-16 补充）：原实现只验 token 是否有效/未过期，
-  // 于是被封禁的账号在 token 到期前（最长 TOKEN_TTL_HOURS）仍能下载新载荷。
+  // 机器黑名单（2026-09-16 补充；v5 换主维度为 mid）：原实现只验 token 是否有效/未过期，
+  // 于是被封禁的机器在 token 到期前（最长 TOKEN_TTL_HOURS）仍能下载新载荷。
   // 虽然他也用不了（续期会被拒），但不该留这个窗口 —— 封了就该哪儿都进不去。
-  if (isUidBanned(claims.uid)) {
-    res.status(403).json({ ok: false, error: 'account_banned' });
+  if (isMidBanned(claims.mid) || (claims.uid && isUidBanned(claims.uid))) {
+    res.status(403).json({ ok: false, error: 'device_banned' });
     return false;
   }
   if (claims.exp && Date.now() > Number(claims.exp)) {
@@ -878,47 +978,56 @@ app.get('/__admin/manifest', (req, res) => {
   res.json({ manifest: _MANIFEST });
 });
 
-// 查看当前白名单与存储后端（只读，便于确认配置是否生效）
+// 查看授权模型与存储后端（只读，便于确认配置是否生效）
+// v5：白名单（wl 模式）已废弃，此端点保留为兼容壳，只回报模型标识（v5 §7 S16）
 app.get('/__admin/whitelist', (req, res) => {
   if (adminDenied(req, res)) return;
-  res.json({ ok: true, whitelist: WHITELIST_UIDS, count: WHITELIST_UIDS.length, stateBackend: STATE_BACKEND });
+  res.json({
+    ok: true,
+    authModel: 'v5-machine-seats',
+    whitelistDeprecated: true,
+    note: '白名单 wl 模式已废弃，授权维度改为 mid 机器席位',
+    stateBackend: STATE_BACKEND,
+  });
 });
 
 // ── 封禁管理（2026-09-16 新增）──
 // 用途：发现某人在倒卖/转发时，**立刻**停机，不必等 Render 重新部署。
-// 注意运行时封禁重启即清 —— 止血后请把 uid 补进环境变量 BLACKLIST_UIDS 做永久封禁，
+// 注意运行时封禁重启即清 —— 止血后请把 mid 补进环境变量 BLACKLIST_MIDS 做永久封禁，
 // 否则一次进程重启就把他放回来了。
 app.get('/__admin/banned', (req, res) => {
   if (adminDenied(req, res)) return;
   res.json({
     ok: true,
-    permanentUids: BLACKLIST_UIDS,          // 环境变量，重启仍在
-    runtimeUids: Array.from(runtimeBannedUids), // 运行时，重启即清
-    bannedCodes: BLACKLIST,                 // 按码吊销
+    permanentMids: BLACKLIST_MIDS,              // 环境变量，重启仍在（v5 主维度）
+    runtimeMids: Array.from(runtimeBannedMids), // 运行时，重启即清
+    permanentUids: BLACKLIST_UIDS,              // uid 维度（审计，可选叠加）
+    bannedCodes: BLACKLIST,                     // 按码吊销
   });
 });
 
 app.post('/__admin/ban', (req, res) => {
   if (adminDenied(req, res)) return;
-  const uid = normUid((req.body && req.body.uid) || '');
-  if (!uid) return res.status(400).json({ ok: false, err: 'uid 无效（应为 5-20 位数字）' });
-  runtimeBannedUids.add(uid);
-  console.log('[admin] ⛔ 运行时封禁 uid=' + uid + '（重启即清，请同步进 BLACKLIST_UIDS）');
-  res.json({ ok: true, uid: uid, runtimeCount: runtimeBannedUids.size });
+  // v5：主维度改为 mid（32 位 hex 机器指纹）
+  const mid = normMid((req.body && req.body.mid) || '');
+  if (!mid) return res.status(400).json({ ok: false, err: 'mid 无效（应为 32 位 hex 机器指纹）' });
+  runtimeBannedMids.add(mid);
+  console.log('[admin] ⛔ 运行时封禁 mid=' + mid.slice(0, 8) + '（重启即清，请同步进 BLACKLIST_MIDS）');
+  res.json({ ok: true, mid: mid, runtimeCount: runtimeBannedMids.size });
 });
 
 app.post('/__admin/unban', (req, res) => {
   if (adminDenied(req, res)) return;
-  const uid = normUid((req.body && req.body.uid) || '');
-  if (!uid) return res.status(400).json({ ok: false, err: 'uid 无效（应为 5-20 位数字）' });
-  const had = runtimeBannedUids.delete(uid);
-  const permanent = BLACKLIST_UIDS.indexOf(uid) >= 0;
-  console.log('[admin] ♻️ 解除运行时封禁 uid=' + uid + '（命中=' + had + '）');
+  const mid = normMid((req.body && req.body.mid) || '');
+  if (!mid) return res.status(400).json({ ok: false, err: 'mid 无效（应为 32 位 hex 机器指纹）' });
+  const had = runtimeBannedMids.delete(mid);
+  const permanent = BLACKLIST_MIDS.indexOf(mid) >= 0;
+  console.log('[admin] ♻️ 解除运行时封禁 mid=' + mid.slice(0, 8) + '（命中=' + had + '）');
   res.json({
-    ok: true, uid: uid, removed: had,
+    ok: true, mid: mid, removed: had,
     // 环境变量里的封禁解不掉 —— 必须去 Render 改，否则调用方会误以为解封成功
     permanentRemains: permanent,
-    hint: permanent ? '该 uid 仍在环境变量 BLACKLIST_UIDS 中，需去 Render 删除后重新部署' : '',
+    hint: permanent ? '该 mid 仍在环境变量 BLACKLIST_MIDS 中，需去 Render 删除后重新部署' : '',
   });
 });
 
