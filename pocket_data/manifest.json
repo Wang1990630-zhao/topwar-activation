@@ -1,16 +1,17 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.0.13",
-  "buildDate": "2026-09-16",
+  "version": "1.1.1",
+  "buildDate": "2026-09-17",
   "changelog": [
-    "任务面板新增「配置保存 / 加载」：每个任务页下方多了一行配置栏，可把当前全部勾选与参数一键存成一套配置",
-    "支持 20 套独立配置，可自定义名称（默认「配置1」～「配置20」），下拉即切换；保存在本机，关闭程序重新打开后依然保留",
-    "加载未保存过的配置时会自动清空面板，避免误用上一套设置；保存 / 加载 / 重命名的结果会在页面状态栏即时提示"
+    "任务面板新增「找人」标签：输入玩家名称即可查出对方位置，结果直接显示区号与坐标",
+    "区号支持「本区 / 外区」两种范围，查外区时填上目标区号即可",
+    "每条结果都显示对方护盾到期时间，并带「定位」按钮 —— 点一下地图自动切过去，面板自动收起不挡视线",
+    "提供「缓存查询」：扫描过的结果留在本机，再次查询同一批人无需重新扫一遍"
   ],
-  "fileSize": 516002,
-  "sha256": "5d1e7670b2936fb5ae761d1bd476b18a5b3733e8a0cb2cbfb117ab9bfa8fa7bc",
+  "fileSize": 539321,
+  "sha256": "3b5045198440cc278a06631b5f81653892016aae3f552f2e2fc5d59d7499b2f0",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "hBBwUgZtrIadBKam/c/Vyx1gD2mt7SLWf8FNm2LdlP8GG7f52N3KPg+17rKYkab1CQaIjCG3U5uoMZ7cigq+Bw=="
+  "sig": "GfMcN4URVwLpyS0TrY4DsMS/ScTtPtMha378xd7ZBBZ4JmsLUqVUh5yzu+TT3c1kktPlZkD5glkczBO4D9kRCQ=="
 }
