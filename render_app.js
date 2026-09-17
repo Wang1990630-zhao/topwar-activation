@@ -442,6 +442,135 @@ async function stateSet(jti, arr) {
 }
 
 // ═══════════════════════════════════════════════════════════
+// 席位表读取（v5 席位执法专用）— 必须能区分「读不到」与「空表」
+//
+// stateGet() 读失败时返回 []，与「这枚码还没有任何席位」无法区分。执法点若把
+// 两者混为一谈，redis 抖一下就会把全部用户判成「无席位」⇒ 误杀；反过来把空表
+// 当成「读不到」又会放过解绑后的机器。所以执法一律走这里：
+//   ok=false（信息不可信）⇒ **不执法**（放行）—— 宁可漏一次，不误杀一批。
+// ═══════════════════════════════════════════════════════════
+
+/** jti 规范化 —— 席位表的钥匙。keygen 用 randomBytes(8).toString('hex') ⇒ 16 位小写 hex */
+function normJti(x) {
+  const s = String(x == null ? '' : x).trim().toLowerCase();
+  return /^[0-9a-f]{16}$/.test(s) ? s : '';
+}
+
+/** 席位元素判定：v5 席位是对象 { mid, ... }；旧格式（字符串数组）一律不算席位 */
+function isSeatObj(s) {
+  return !!(s && typeof s === 'object' && typeof s.mid === 'string' && s.mid);
+}
+
+/**
+ * 有效席位（未撤销）。
+ * revoked=true 是「已解绑」：不占名额，但仍留在表里 —— 因为要能匹配到这台机器
+ * 并把它踢掉（见 /renew 的席位复核）。若直接删掉，老机器就会被当成「无席位」放行。
+ */
+function activeSeats(seats) {
+  return (Array.isArray(seats) ? seats : []).filter((s) => isSeatObj(s) && !s.revoked);
+}
+
+async function stateGetSeats(jti) {
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const r = await fetch(UPSTASH_URL + '/get/' + encodeURIComponent('ptp:act:' + jti), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      if (!r.ok) return { ok: false, seats: [] };
+      const j = await r.json();
+      // result 为 null ⇒ key 不存在 ⇒ 确实没有席位（可信，不是故障）
+      if (!(j && typeof j.result === 'string' && j.result)) return { ok: true, seats: [] };
+      const arr = JSON.parse(j.result);
+      return { ok: true, seats: (Array.isArray(arr) ? arr : []).filter(isSeatObj) };
+    } catch (e) {
+      console.warn('[state] 席位表读取失败，本轮不执法:', e.message);
+      return { ok: false, seats: [] };
+    }
+  }
+  const arr = memStore.get(jti);
+  return { ok: true, seats: (Array.isArray(arr) ? arr : []).filter(isSeatObj) };
+}
+
+/**
+ * 列出所有存在席位表的 jti（只读运维/统计用）。
+ * **失败返回 null** —— 调用方据此区分「扫不到」与「扫到 0 个」。
+ */
+async function stateListJtis() {
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const r = await fetch(UPSTASH_URL + '/keys/' + encodeURIComponent('ptp:act:*'), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (!j || !Array.isArray(j.result)) return null;
+      return j.result.map((k) => String(k).replace(/^ptp:act:/, ''));
+    } catch (e) {
+      console.warn('[state] 席位表扫描失败:', e.message);
+      return null;
+    }
+  }
+  return Array.from(memStore.keys());
+}
+
+// 席位统计（/health 用）：redis 后端全扫成本高，故缓存 5 分钟 + 后台刷新。
+// /health 只读缓存，绝不因统计变慢 —— Render 健康检查超时会被判成服务不可用。
+let _seatStat = { at: 0, busy: false, machines: 0, codes: 0 };
+
+function seatStatCached() {
+  if (STATE_BACKEND !== 'redis') {
+    let machines = 0;
+    let codes = 0;
+    for (const arr of memStore.values()) {
+      const n = activeSeats(arr).length;
+      if (n) { machines += n; codes += 1; }
+    }
+    return { machines: machines, codes: codes };
+  }
+  if (!_seatStat.busy && Date.now() - _seatStat.at > 5 * 60 * 1000) _refreshSeatStat();
+  return _seatStat.at ? { machines: _seatStat.machines, codes: _seatStat.codes } : null;
+}
+
+async function _refreshSeatStat() {
+  _seatStat.busy = true;
+  try {
+    const jtis = await stateListJtis();
+    if (!jtis) return;
+    let machines = 0;
+    let codes = 0;
+    for (const jti of jtis) {
+      const g = await stateGetSeats(jti);
+      if (!g.ok) return;              // 有一次读不到就整体放弃，不写半截统计
+      const n = activeSeats(g.seats).length;
+      if (n) { machines += n; codes += 1; }
+    }
+    _seatStat.at = Date.now();
+    _seatStat.machines = machines;
+    _seatStat.codes = codes;
+  } finally {
+    _seatStat.busy = false;
+  }
+}
+
+/**
+ * 该机器是否已被**显式解绑**（revoked）。
+ *
+ * 只有「席位表读得到、且这台机器的席位存在并带 revoked 标记」才返回 true。
+ * 读不到 / 表为空 / 席位缺失一律 false —— 执法只认确凿的解绑证据。
+ * 这是刻意的不对称：漏掉一台已被解绑的老机器，代价是「换机期间旧机多跑一会儿」；
+ * 而把不确定情况判成违规，代价是「一次 redis 抖动踢掉全部在线客户」。
+ */
+async function seatIsRevoked(jti, mid) {
+  const j = normJti(jti);
+  const m = normMid(mid);
+  if (!j || !m) return false;
+  const g = await stateGetSeats(j);
+  if (!g.ok) return false;
+  const mine = g.seats.filter((s) => s.mid === m)[0];
+  return !!(mine && mine.revoked);
+}
+
+// ═══════════════════════════════════════════════════════════
 // 简易限流（内存，防暴力试码）
 // 只按来源 IP 计数；重启清零。Render 免费版重启会丢，属预期。
 // ═══════════════════════════════════════════════════════════
@@ -478,16 +607,10 @@ function clientIp(req) {
 // ═══════════════════════════════════════════════════════════
 
 app.get(['/', '/health'], (req, res) => {
-  // 机器席位总数（只读统计）—— memory 后端可直接遍历；redis 后端不做全库 SCAN，
-  // 报 null 表示「按需查询」（席位按 jti 分散存储，全扫成本高且无必要）。
-  let boundMachines = null;
-  if (STATE_BACKEND !== 'redis') {
-    let n = 0;
-    for (const arr of memStore.values()) {
-      if (Array.isArray(arr)) n += arr.filter((s) => s && typeof s === 'object' && s.mid).length;
-    }
-    boundMachines = n;
-  }
+  // 机器席位统计（只读）—— memory 后端直接遍历；redis 后端走 5 分钟缓存 + 后台刷新。
+  // 席位按 jti 分散存储，全扫成本高（Upstash 是按 key 取），所以这里绝不让 /health
+  // 因为统计而变慢；首次调用可能返回 null（缓存未热），属正常。
+  const stat = seatStatCached();
 
   res.json({
     ok: true,
@@ -497,7 +620,9 @@ app.get(['/', '/health'], (req, res) => {
     // ★ v5：授权模型标识 + 席位统计（远程确认改造是否生效）
     authModel: 'v5-machine-seats',
     stateBackend: STATE_BACKEND,
-    boundMachines: boundMachines,
+    // 已占用的有效机器席位数 / 有席位的激活码数（null = 缓存未热或后端不可读）
+    boundMachines: stat ? stat.machines : null,
+    boundCodes: stat ? stat.codes : null,
     bootedAt: BOOTED_AT,
     // ── 防护状态（2026-09-16 新增）──
     // 放在 /health 里是为了「不用 ADMIN_PIN 也能远程确认配置是否生效」：
@@ -634,31 +759,51 @@ app.post('/verify', async (req, res) => {
     const machines = Number(payload.machines) || 0;
     let machineCount = 0;
     if (payload.jti) {
-      const rawSeats = await stateGet(payload.jti);
-      // 只认对象元素：旧格式（字符串数组）等同空表，不会误判成「席位已满」
-      const seats = (Array.isArray(rawSeats) ? rawSeats : [])
-        .filter((s) => s && typeof s === 'object' && s.mid);
-      const hit = seats.filter((s) => s.mid === mid)[0];
-      if (hit) {
-        hit.lastSeen = now;
-        hit.lastIp = ip;
-        if (uid) hit.uidAlias = uid;
+      const g = await stateGetSeats(payload.jti);
+      if (!g.ok) {
+        // 席位表不可读：既判不了限额，**更不能写回** —— 写回会用「只含本机」的新表
+        // 覆盖真实表，把已绑的其它机器静默清空（老实现的真实缺陷）。
+        // 处置：放行本次激活，席位表保持不动，并在日志里留痕。
+        console.warn('[verify] 席位表不可读，本次跳过席位判定（不写回）jti=' + payload.jti +
+          ' mid=' + mid.slice(0, 8));
       } else {
-        if (machines > 0 && seats.length >= machines) {
-          console.log('[verify] ⛔ 拒绝：机器席位已满 mid=' + mid.slice(0, 8) +
-            ' jti=' + payload.jti + ' seats=' + seats.length + '/' + machines + ' ip=' + ip);
-          return res.json({
-            ok: false, machineLimit: true,
-            machineCount: seats.length, maxMachines: machines,
-            error: '此激活码已绑定 ' + machines + ' 台设备，本机不在授权范围内。如需换机，请联系管理员解绑。',
-          });
+        const seats = g.seats;
+        const active = activeSeats(seats);
+        // hit 含**已撤销**的席位：解绑过的机器再激活时要能认出它（复用原槽位、复位 revoked）
+        const hit = seats.filter((s) => s.mid === mid)[0];
+        if (hit && !hit.revoked) {
+          hit.lastSeen = now;
+          hit.lastIp = ip;
+          if (uid) hit.uidAlias = uid;
+        } else {
+          // 名额只按「未撤销」的席位算 —— 解绑释放的席位必须真的能再被占用
+          if (machines > 0 && active.length >= machines) {
+            console.log('[verify] ⛔ 拒绝：机器席位已满 mid=' + mid.slice(0, 8) +
+              ' jti=' + payload.jti + ' seats=' + active.length + '/' + machines + ' ip=' + ip);
+            return res.json({
+              ok: false, machineLimit: true,
+              machineCount: active.length, maxMachines: machines,
+              error: '此激活码已绑定 ' + machines + ' 台设备，本机不在授权范围内。如需换机，请联系管理员解绑。',
+            });
+          }
+          if (hit) {
+            // 解绑后又被重新激活：复位该席位（firstSeen 重新计时，留痕 revokedAt 便于对账）
+            hit.revoked = false;
+            hit.firstSeen = now;
+            hit.lastSeen = now;
+            hit.lastIp = ip;
+            hit.uidAlias = uid || null;
+            console.log('[verify] ♻️ 复用已解绑的席位（重新激活）mid=' + mid.slice(0, 8) +
+              ' jti=' + payload.jti);
+          } else {
+            seats.push({ mid: mid, firstSeen: now, lastSeen: now, lastIp: ip, uidAlias: uid || null });
+            console.log('[verify] 新占机器席位 ' + (active.length + 1) + '/' + (machines || '不限') +
+              ' jti=' + payload.jti + ' mid=' + mid.slice(0, 8));
+          }
         }
-        seats.push({ mid: mid, firstSeen: now, lastSeen: now, lastIp: ip, uidAlias: uid || null });
-        console.log('[verify] 新占机器席位 ' + seats.length + '/' + (machines || '不限') +
-          ' jti=' + payload.jti + ' mid=' + mid.slice(0, 8));
+        await stateSet(payload.jti, seats);
+        machineCount = activeSeats(seats).length;
       }
-      await stateSet(payload.jti, seats);
-      machineCount = seats.length;
     }
 
     // 7. 签发短期 token（claims 主体 = mid）
@@ -717,7 +862,7 @@ app.post('/verify', async (req, res) => {
 //   · 续期不能越过 hardExp（激活码的绝对到期时间）。
 // ═══════════════════════════════════════════════════════════
 
-app.post('/renew', (req, res) => {
+app.post('/renew', async (req, res) => {
   try {
     if (!SHARED_SECRET) {
       return res.json({ ok: false, error: '服务端未配置 SHARED_SECRET，激活功能暂不可用' });
@@ -776,6 +921,22 @@ app.post('/renew', (req, res) => {
       return res.json({
         ok: false, invalid: true,
         error: '设备标识与授权不一致，请重新激活',
+      });
+    }
+
+    // ── ★ v5 席位复核（解绑的执法点）──
+    // 解绑（/__admin/unbind*）把席位标成 revoked 而不是删掉，正是为了这里能踢人：
+    // 老机器手里还握着未过期的 token，不做这一步它就能一直续期下去，「解绑」等于没解 ——
+    // 客户把电脑卖掉之后，旧机器照样跑。
+    // ⚠ 只认「确凿的解绑证据」（seatIsRevoked 为真才拒）：redis 抖动或席位缺失时放行。
+    //   把不确定的情况判成违规，会用一次基础设施抖动误杀全部在线客户。
+    if (await seatIsRevoked(claims.jti, claims.mid)) {
+      console.log('[renew] ⛔ 拒绝：席位已被解绑 mid=' + String(claims.mid).slice(0, 8) +
+        ' jti=' + claims.jti + ' ip=' + ip);
+      return res.json({
+        ok: false, invalid: true, unbind: true,
+        error: '本机的授权席位已被释放（换机 / 解绑）。请在需要使用的电脑上重新激活；' +
+          '若仍在本机使用，请联系管理员。',
       });
     }
 
@@ -863,7 +1024,18 @@ app.get('/script/download', (req, res) => {
 // 真正的门槛是 AES 密钥只在 EXE 里 + L2 服务端签发的授权 token。
 // ═══════════════════════════════════════════════════════════
 
-function payloadGatePass(req, res) {
+/**
+ * /payload/* 的准入判定。返回 true = 放行。
+ *
+ * 2026-09-17 补两道（v5 §12 ⑤ 收尾），此前的实现只验 token 有效 + 黑名单：
+ *   ① **上报 mid 一致性**（`X-PTP-Mid` 头）—— token 是 HMAC 签名的，claims.mid 改不了；
+ *      转发者把 token 给朋友，朋友的 EXE 会带上**自己**的 mid ⇒ 对不上就拒。
+ *      缺失不拦（老 EXE 不带这个头），**不能改成必填** —— 那会把老客户端全部挡在更新之外。
+ *      代价是「改包删掉这个头」能绕过；但那种人本来也能改包绕过一切，属于已声明的天花板。
+ *   ② **席位解绑复核** —— 解绑/换机后，旧机器的 token 在到期前仍能下载新载荷，
+ *      不该留这个窗口（与 /renew 同一把尺子：只在确凿解绑时才拒）。
+ */
+async function payloadGatePass(req, res) {
   if (!PAYLOAD_TOKEN_GATE) return true;
   const ip = clientIp(req);
   if (rateLimited('payload:' + ip, 60, 60 * 1000)) {
@@ -891,12 +1063,27 @@ function payloadGatePass(req, res) {
     res.status(401).json({ ok: false, error: 'token_expired' });
     return false;
   }
+  // ① 上报 mid 与本 token 的主体是否一致（仅在上报时校验，见函数头注释）
+  const hdrMid = normMid(req.headers['x-ptp-mid'] || '');
+  if (hdrMid && claims.mid && hdrMid !== claims.mid) {
+    console.log('[payload] ⛔ 拒绝：上报 mid 与 token 不符 报=' + hdrMid.slice(0, 8) +
+      ' token=' + String(claims.mid).slice(0, 8) + ' ip=' + ip);
+    res.status(403).json({ ok: false, error: 'device_mismatch' });
+    return false;
+  }
+  // ② 席位是否已被解绑（换机后旧机不该还能更新）
+  if (await seatIsRevoked(claims.jti, claims.mid)) {
+    console.log('[payload] ⛔ 拒绝：席位已解绑 mid=' + String(claims.mid).slice(0, 8) +
+      ' jti=' + claims.jti + ' ip=' + ip);
+    res.status(403).json({ ok: false, error: 'seat_revoked' });
+    return false;
+  }
   return true;
 }
 
-app.get('/payload/manifest', (req, res) => {
+app.get('/payload/manifest', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!payloadGatePass(req, res)) return;
+  if (!(await payloadGatePass(req, res))) return;
 
   let raw;
   try {
@@ -914,9 +1101,9 @@ app.get('/payload/manifest', (req, res) => {
   res.type('application/json').send(raw);
 });
 
-app.get('/payload/enc', (req, res) => {
+app.get('/payload/enc', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!payloadGatePass(req, res)) return;
+  if (!(await payloadGatePass(req, res))) return;
 
   let buf;
   try {
@@ -1028,6 +1215,138 @@ app.post('/__admin/unban', (req, res) => {
     // 环境变量里的封禁解不掉 —— 必须去 Render 改，否则调用方会误以为解封成功
     permanentRemains: permanent,
     hint: permanent ? '该 mid 仍在环境变量 BLACKLIST_MIDS 中，需去 Render 删除后重新部署' : '',
+  });
+});
+
+// ── 机器席位运维（v5 §10）—— 换机的**唯一出口** ──
+//
+// 背景：v5 改成「按机器绑定」以后，必然会遇到「我要换电脑」。没有这几条命令，
+// 第一个换机的客户就会把你堵在那 —— v5 §12 把 ⑥ 定为**上线前置条件**，不是优化项。
+//
+// ★ 解绑的语义是「标 revoked」，**不是删记录**：
+//   · 删掉 ⇒ 老机器在席位表里查无此人 ⇒ 按 seatIsRevoked 的「信息缺失不执法」原则被放行 ⇒ 踢不掉；
+//   · 标 revoked ⇒ 名额立刻释放（/verify 只按未撤销计数），老机器下次续期被拒 ⇒ 真的踢掉。
+//   于是「客户在新机器上激活」与「旧机器失效」两件事同时成立，不需要第二条机制。
+
+function fmtSeat(s) {
+  return {
+    mid: s.mid,
+    mid8: String(s.mid).slice(0, 8),
+    revoked: !!s.revoked,
+    firstSeen: s.firstSeen ? new Date(s.firstSeen).toISOString() : null,
+    lastSeen: s.lastSeen ? new Date(s.lastSeen).toISOString() : null,
+    lastIp: s.lastIp || null,
+    uidAlias: s.uidAlias || null,
+  };
+}
+
+// 汇总：所有有席位表的码（对账用 —— 谁绑了几台、最近什么时候活跃）
+app.get('/__admin/bindings', async (req, res) => {
+  if (adminDenied(req, res)) return;
+  const jtis = await stateListJtis();
+  if (!jtis) return res.status(503).json({ ok: false, err: '席位表不可读（redis 未配置或不可达）' });
+  if (jtis.length > 500) {
+    return res.status(413).json({ ok: false, err: '席位表过大（' + jtis.length + ' 个），请用 list-bind <jti> 单查' });
+  }
+  const codes = [];
+  let machines = 0;
+  for (const jti of jtis) {
+    const g = await stateGetSeats(jti);
+    if (!g.ok) return res.status(503).json({ ok: false, err: '读取席位表失败：' + jti });
+    if (!g.seats.length) continue;
+    const seats = g.seats.map(fmtSeat);
+    const active = seats.filter((s) => !s.revoked).length;
+    machines += active;
+    codes.push({ jti: jti, active: active, revoked: seats.length - active, seats: seats });
+  }
+  codes.sort((a, b) => b.active - a.active);
+  res.json({
+    ok: true, stateBackend: STATE_BACKEND,
+    codeCount: codes.length, machineCount: machines, codes: codes,
+  });
+});
+
+// 单码明细：这枚码绑了哪几台机器
+app.get('/__admin/list-bind', async (req, res) => {
+  if (adminDenied(req, res)) return;
+  const jti = normJti((req.query && req.query.jti) || (req.body && req.body.jti));
+  if (!jti) {
+    return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex；可用 keygen_v5.js info <激活码> 查）' });
+  }
+  const g = await stateGetSeats(jti);
+  if (!g.ok) return res.status(503).json({ ok: false, err: '席位表不可读（redis 未配置或不可达）' });
+  const seats = g.seats.map(fmtSeat)
+    .sort((a, b) => String(b.lastSeen || '').localeCompare(String(a.lastSeen || '')));
+  res.json({
+    ok: true, jti: jti, stateBackend: STATE_BACKEND,
+    active: seats.filter((s) => !s.revoked).length,
+    revoked: seats.filter((s) => s.revoked).length,
+    seats: seats,
+  });
+});
+
+// 释放一个席位 —— 换机的唯一出口
+app.post('/__admin/unbind', async (req, res) => {
+  if (adminDenied(req, res)) return;
+  const body = req.body || {};
+  const jti = normJti(body.jti);
+  if (!jti) return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex）' });
+  // mid 允许 8–32 位十六进制前缀：客户只会报「机器码前 8 位」，不该逼他给全
+  const p = String(body.mid || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{8,32}$/.test(p)) {
+    return res.status(400).json({ ok: false, err: 'mid 无效：至少 8 位十六进制（用 list-bind 看到的 mid8 即可）' });
+  }
+  const g = await stateGetSeats(jti);
+  if (!g.ok) return res.status(503).json({ ok: false, err: '席位表不可读（redis 未配置或不可达）' });
+  if (!g.seats.length) return res.status(404).json({ ok: false, err: '该码没有任何机器席位', jti: jti });
+
+  const hits = g.seats.filter((s) => s.mid.indexOf(p) === 0);
+  if (!hits.length) {
+    return res.status(404).json({ ok: false, err: '没有匹配的机器', jti: jti, candidates: g.seats.map(fmtSeat) });
+  }
+  if (hits.length > 1) {
+    // 前缀撞车必须让人工消歧 —— 猜错一次就是解绑了另一个客户
+    return res.status(409).json({
+      ok: false, err: '前缀匹配到 ' + hits.length + ' 台机器，请给更长的 mid',
+      matches: hits.map(fmtSeat),
+    });
+  }
+  const t = hits[0];
+  if (t.revoked) {
+    return res.json({
+      ok: true, alreadyRevoked: true, jti: jti, mid: t.mid, mid8: t.mid.slice(0, 8),
+      active: activeSeats(g.seats).length, seat: fmtSeat(t),
+    });
+  }
+  t.revoked = true;
+  t.revokedAt = Date.now();
+  await stateSet(jti, g.seats);
+  const active = activeSeats(g.seats).length;
+  console.log('[admin] ♻️ 解绑席位 jti=' + jti + ' mid=' + t.mid.slice(0, 8) + ' 剩余有效席位=' + active);
+  res.json({
+    ok: true, jti: jti, mid: t.mid, mid8: t.mid.slice(0, 8),
+    active: active, revoked: g.seats.length - active, seat: fmtSeat(t),
+    hint: '老机器最长 ' + TOKEN_TTL_HOURS + ' 小时内失效（等它下次续期）；' +
+      '请让客户**先**在新电脑上激活，避免老机器抢回刚释放的席位。',
+  });
+});
+
+// 清空该码全部席位（给客户重来一次）
+app.post('/__admin/unbind-all', async (req, res) => {
+  if (adminDenied(req, res)) return;
+  const jti = normJti(req.body && req.body.jti);
+  if (!jti) return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex）' });
+  const g = await stateGetSeats(jti);
+  if (!g.ok) return res.status(503).json({ ok: false, err: '席位表不可读（redis 未配置或不可达）' });
+  if (!g.seats.length) return res.status(404).json({ ok: false, err: '该码没有任何机器席位', jti: jti });
+  const now = Date.now();
+  let n = 0;
+  g.seats.forEach((s) => { if (!s.revoked) { s.revoked = true; s.revokedAt = now; n += 1; } });
+  await stateSet(jti, g.seats);
+  console.log('[admin] ♻️ 清空席位 jti=' + jti + ' 本次释放=' + n + ' 台（共 ' + g.seats.length + ' 条记录）');
+  res.json({
+    ok: true, jti: jti, released: n, total: g.seats.length, active: 0,
+    hint: '全部老机器会在下次续期时失效；客户可在任意机器重新激活。',
   });
 });
 
