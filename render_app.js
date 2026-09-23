@@ -1369,6 +1369,110 @@ app.post('/__admin/reload-script', (req, res) => {
   });
 });
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 队列战力中转（数据源：topwarvip 众包云端）
+// 为什么需要：游戏页直连云端被 CORS 拦（上游不返回任何 ACAO 头，实测预检/POST 均零头），
+//   浏览器侧绕不开，由本端点代取，借顶部已有的全局 CORS 中间件回给页面。
+// 消耗模型：被动端点 —— 无请求时零 CPU/零网络，不会保持实例唤醒，不影响免费额度；
+//   唯一持续占用是缓存的内存（有 _QZ_SIDS_MAX 上限封死）。
+// 摘除方式：整块删除即可，不牵连激活系统任何路由。
+// ═══════════════════════════════════════════════════════════════════════════
+
+const _QZ_UPSTREAM = 'https://a1.bewithbuddha.cn/api/topwar/downloadmembers';
+const _QZ_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const _QZ_TTL = 10 * 60 * 1000;   // 每服快照缓存 10 分钟
+const _QZ_SIDS_MAX = 30;          // 内存上限：最多缓存 30 个服（每服 ~300KB，封顶 ~9MB）
+const _qzCache = new Map();       // sid -> { at, list }（Map 插入序 = 最近使用序）
+
+function _qzCachePut(sid, list) {
+  if (_qzCache.has(sid)) _qzCache.delete(sid); // 刷新使用序
+  _qzCache.set(sid, { at: Date.now(), list: list });
+  while (_qzCache.size > _QZ_SIDS_MAX) {       // 超上限删最久未用的
+    const oldest = _qzCache.keys().next().value;
+    _qzCache.delete(oldest);
+  }
+}
+
+// 直探上游（不读缓存）。诊断端点也走这个，保证测的是真实连通性。
+async function _qzFetchUpstream(sid) {
+  const r = await fetch(_QZ_UPSTREAM, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': _QZ_UA,
+      'Accept': 'application/json, text/plain, */*',
+    },
+    body: JSON.stringify({ serverId: Number(sid), limit: 5000 }),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!r.ok) throw new Error('upstream HTTP ' + r.status);
+  const j = await r.json();
+  const list = Array.isArray(j) ? j
+    : Array.isArray(j.data) ? j.data
+    : Array.isArray(j.list) ? j.list
+    : Array.isArray(j.members) ? j.members
+    : null;
+  if (!list) throw new Error('upstream shape unknown: ' + Object.keys(j || {}).join(','));
+  return list;
+}
+
+async function _qzPullServer(sid) {
+  const hit = _qzCache.get(sid);
+  if (hit && (Date.now() - hit.at) < _QZ_TTL) return hit.list;
+  const t0 = Date.now();
+  const list = await _qzFetchUpstream(sid);
+  _qzCachePut(sid, list);
+  console.log('[qz] pulled serverId=' + sid + ' → ' + list.length + ' members, ' + (Date.now() - t0) + 'ms');
+  return list;
+}
+
+// 限流：每 IP 每分钟 20 次（正式 + 诊断共享额度）。防刷屏打爆出站带宽（Hobby 档 5GB/月）。
+function _qzGuard(req, res) {
+  if (rateLimited('qz:' + clientIp(req), 20, 60 * 1000)) {
+    res.status(429).json({ ok: false, error: 'rate limited: 20/min per IP' });
+    return true;
+  }
+  return false;
+}
+
+// 诊断端点（只读）：绕过缓存直探上游，回报 Render→云端的连通性（状态码 + RTT + 形状）。
+// 部署后先打这个端点验证出网，再让客户端走正式端点。
+app.get('/api/queue-power/diag', async (req, res) => {
+  if (_qzGuard(req, res)) return;
+  const sid = String(req.query.sid || '3501').replace(/[^0-9]/g, '').slice(0, 20) || '3501';
+  const t0 = Date.now();
+  try {
+    const list = await _qzFetchUpstream(sid);
+    res.json({
+      ok: true, sid: sid, upstreamStatus: 200,
+      rttMs: Date.now() - t0, memberCount: list.length,
+      note: 'Render→云端连通正常（绕过缓存直探）',
+    });
+  } catch (e) {
+    console.error('[qz] diag failed:', (e && e.message) || e);
+    res.status(502).json({ ok: false, sid: sid, rttMs: Date.now() - t0, error: String((e && e.message) || e) });
+  }
+});
+
+// 正式端点：POST { sid, pid } → { ok, member }（按 sid 缓存全服，只回目标玩家那条）
+app.post('/api/queue-power', async (req, res) => {
+  if (_qzGuard(req, res)) return;
+  const sid = String((req.body || {}).sid || '').trim();
+  const pid = String((req.body || {}).pid || '').trim();
+  if (!/^[0-9]{1,20}$/.test(sid) || !/^[0-9]{1,20}$/.test(pid)) {
+    return res.status(400).json({ ok: false, error: 'sid/pid must be digits' });
+  }
+  try {
+    const list = await _qzPullServer(sid);
+    const m = list.find((x) => String(x.uid) === pid);
+    if (!m) return res.json({ ok: false, error: 'miss', total: list.length });
+    return res.json({ ok: true, member: m, total: list.length });
+  } catch (e) {
+    console.error('[qz] relay failed:', (e && e.message) || e);
+    return res.status(502).json({ ok: false, error: String((e && e.message) || e) });
+  }
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
