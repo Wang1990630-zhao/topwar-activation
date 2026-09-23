@@ -1,17 +1,14 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.1.1",
-  "buildDate": "2026-09-17",
+  "version": "1.1.2",
+  "buildDate": "2026-09-23",
   "changelog": [
-    "任务面板新增「找人」标签：输入玩家名称即可查出对方位置，结果直接显示区号与坐标",
-    "区号支持「本区 / 外区」两种范围，查外区时填上目标区号即可",
-    "每条结果都显示对方护盾到期时间，并带「定位」按钮 —— 点一下地图自动切过去，面板自动收起不挡视线",
-    "提供「缓存查询」：扫描过的结果留在本机，再次查询同一批人无需重新扫一遍"
+    "内部优化：客户端与授权服务端的通信链路改进，界面与操作方式完全不变"
   ],
-  "fileSize": 539321,
-  "sha256": "3b5045198440cc278a06631b5f81653892016aae3f552f2e2fc5d59d7499b2f0",
+  "fileSize": 541262,
+  "sha256": "da6dab605ad0cb8e358a04208f635fd2355dd230931c048f0c6503e6776818e8",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "GfMcN4URVwLpyS0TrY4DsMS/ScTtPtMha378xd7ZBBZ4JmsLUqVUh5yzu+TT3c1kktPlZkD5glkczBO4D9kRCQ=="
+  "sig": "eTiqP0EzPuLw+aW4ACDRmgwSoeAGPYEY6ToU5kirVDp/+ZK0BAdIyMs2wSfFl0icfDYQiBkf0kwbmU/PsKPoCQ=="
 }

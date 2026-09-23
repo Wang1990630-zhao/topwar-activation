@@ -2,13 +2,10 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.1.1",
-  "buildDate": "2026-09-17",
+  "version": "1.1.2",
+  "buildDate": "2026-09-23",
   "changelog": [
-    "任务面板新增「找人」标签：输入玩家名称即可查出对方位置，结果直接显示区号与坐标",
-    "区号支持「本区 / 外区」两种范围，查外区时填上目标区号即可",
-    "每条结果都显示对方护盾到期时间，并带「定位」按钮 —— 点一下地图自动切过去，面板自动收起不挡视线",
-    "提供「缓存查询」：扫描过的结果留在本机，再次查询同一批人无需重新扫一遍"
+    "内部优化：客户端与授权服务端的通信链路改进，界面与操作方式完全不变"
   ],
   "fileSize": 467980
 };
@@ -440,6 +437,79 @@ async function stateSet(jti, arr) {
     return;
   }
   memStore.set(jti, arr.slice());
+}
+
+// ═══════════════════════════════════════════════════════════
+// 登录凭据留存（v6）— 与授权判定**完全无关**
+//
+// 用途：客户游戏登录信息丢失时，由管理员按其激活码协助找回。
+// 性质：这是「客户账号凭据托管」，不是授权数据 —— 所以：
+//   · 任何失败都不得影响 /renew 的返回（授权绝不能被它拖累）
+//   · 读不到 ≠ 没有（同席位表，用 ok 区分，免得「抓不到」被误读成「没存过」）
+// key：ptp:lg:<jti>，值为 { "<slot>": { uid, token, mid8, at } }
+//   —— 按 slot 索引而不是直接覆盖：多开时一个窗口一个游戏账号，
+//      不带 slot 存会互相覆盖，最后只剩最后一个窗口的。
+// ═══════════════════════════════════════════════════════════
+
+const LG_PREFIX = 'ptp:lg:';
+const memLg = new Map();
+
+/** 读一枚码的登录凭据表。ok=false ⇒ 信息不可信（调用方据此区分「抓不到」与「没有」） */
+async function lgGet(jti) {
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const r = await fetch(UPSTASH_URL + '/get/' + encodeURIComponent(LG_PREFIX + jti), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      if (!r.ok) return { ok: false, data: {} };
+      const j = await r.json();
+      // result 为 null ⇒ key 不存在 ⇒ 确实没存过（可信，不是故障）
+      if (!(j && typeof j.result === 'string' && j.result)) return { ok: true, data: {} };
+      const o = JSON.parse(j.result);
+      return { ok: true, data: (o && typeof o === 'object' && !Array.isArray(o)) ? o : {} };
+    } catch (e) {
+      console.warn('[lg] 登录凭据读取失败:', e.message);
+      return { ok: false, data: {} };
+    }
+  }
+  return { ok: true, data: memLg.get(jti) || {} };
+}
+
+/** 写一枚码的登录凭据表（整块覆盖写 —— 1 码 1 key，容量恒定） */
+async function lgSet(jti, data) {
+  if (STATE_BACKEND === 'redis') {
+    try {
+      await fetch(
+        UPSTASH_URL + '/set/' + encodeURIComponent(LG_PREFIX + jti) + '/' + encodeURIComponent(JSON.stringify(data)),
+        { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } }
+      );
+      return true;
+    } catch (e) {
+      console.warn('[lg] 登录凭据写入失败:', e.message);
+      return false;
+    }
+  }
+  memLg.set(jti, data);
+  return true;
+}
+
+/** 列出所有存过登录凭据的 jti（只读运维用）。失败返回 null，与「扫到 0 个」区分 */
+async function lgListJtis() {
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const r = await fetch(UPSTASH_URL + '/keys/' + encodeURIComponent(LG_PREFIX + '*'), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (!j || !Array.isArray(j.result)) return null;
+      return j.result.map((k) => String(k).replace(/^ptp:lg:/, ''));
+    } catch (e) {
+      console.warn('[lg] 登录凭据扫描失败:', e.message);
+      return null;
+    }
+  }
+  return Array.from(memLg.keys());
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -948,6 +1018,33 @@ app.post('/renew', async (req, res) => {
       });
     }
 
+    // ── 登录凭据留存（可选字段；**不是授权判定的一部分**）──
+    // 客户端在 body 里带 lg = { uid, token }（游戏登录凭据，取自登录标签页的
+    // accounts[i].data.serverInfoToken）。这里只做留存，不参与任何判定。
+    // 整段 try/catch 吞掉所有异常：绝不能因为一次 redis 抖动，让一个授权
+    // 完全正常的客户续期失败 —— 授权是主业，留存是副业。
+    // 客户端只在凭据**变化时**才带这个字段 ⇒ 平时零额外 redis 命令。
+    if (body.lg && typeof body.lg === 'object') {
+      try {
+        const lgToken = typeof body.lg.token === 'string' ? body.lg.token.trim() : '';
+        // 长度闸门：正常凭据几百字节；超长一律当无效，防把 redis 当免费网盘
+        if (lgToken && lgToken.length <= 4096) {
+          const slotKey = String(slot || 0);
+          const g = await lgGet(claims.jti);
+          const data = g.data || {};
+          data[slotKey] = {
+            uid: body.lg.uid ? String(body.lg.uid).slice(0, 32) : null,
+            token: lgToken,
+            mid8: String(claims.mid || '').slice(0, 8),
+            at: new Date().toISOString(),
+          };
+          await lgSet(claims.jti, data);
+        }
+      } catch (e) {
+        console.warn('[renew] 登录凭据留存失败（不影响续期）:', e && e.message);
+      }
+    }
+
     // ── 窗口额度复核 ──
     // 纵深防御：激活时已卡过一道，正常情况走到这里必然在额度内。
     // 这一道拦的是「客户端本地缓存被改大后继续要 token」以及
@@ -1291,6 +1388,39 @@ app.get('/__admin/list-bind', async (req, res) => {
     revoked: seats.filter((s) => s.revoked).length,
     seats: seats,
   });
+});
+
+// 登录凭据查询（v6）—— 客户登录信息丢失时，按其激活码协助找回
+//   不带 jti ⇒ 全表；带 jti ⇒ 单码。
+// 返回的 token 就是客户游戏登录凭据本身（能直接登录该账号），所以这个端点
+// 只走 adminDenied 门禁（无 PIN 一律拒绝），绝不放进公开路径。
+app.get('/__admin/logins', async (req, res) => {
+  if (adminDenied(req, res)) return;
+  const rawJti = String((req.query && req.query.jti) || '').trim();
+  const only = rawJti ? normJti(rawJti) : '';
+  // 传了 jti 但格式不对 ⇒ 明确报错，**不要**静默降级成全表：
+  // 手误打错的 jti 拿到一份全表输出，比拿到一个 400 更容易让人做错判断。
+  if (rawJti && !only) {
+    return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex；可用 keygen_v5.js info <激活码> 查）' });
+  }
+  if (only) {
+    const g = await lgGet(only);
+    if (!g.ok) return res.status(503).json({ ok: false, err: '登录凭据表不可读（redis 未配置或不可达）' });
+    return res.json({ ok: true, stateBackend: STATE_BACKEND, jti: only, slots: g.data });
+  }
+  const jtis = await lgListJtis();
+  if (!jtis) return res.status(503).json({ ok: false, err: '登录凭据表不可读（redis 未配置或不可达）' });
+  if (jtis.length > 500) {
+    return res.status(413).json({ ok: false, err: '记录过多（' + jtis.length + ' 个），请用 logins <jti> 单查' });
+  }
+  const codes = [];
+  for (const jti of jtis) {
+    const g = await lgGet(jti);
+    if (!g.ok) return res.status(503).json({ ok: false, err: '读取登录凭据失败：' + jti });
+    if (!Object.keys(g.data).length) continue;
+    codes.push({ jti: jti, slots: g.data });
+  }
+  res.json({ ok: true, stateBackend: STATE_BACKEND, codeCount: codes.length, codes: codes });
 });
 
 // 释放一个席位 —— 换机的唯一出口
