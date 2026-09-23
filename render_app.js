@@ -1469,11 +1469,57 @@ app.post('/__admin/unbind', async (req, res) => {
   });
 });
 
-// 清空该码全部席位（给客户重来一次）
+// 清空席位 —— 两种范围：
+//   · body.jti ⇒ 只清这一枚码的全部席位（给客户重来一次）
+//   · body.all ⇒ 清空**整个席位表**（开卖前清场 / 抹掉验收残留席位）
+// 两者都沿用「标 revoked 而**不删记录**」的语义：名额立刻释放，且老机器会在下次
+// 续期时被 seatIsRevoked() 拒掉。⚠ 绝不能改成删 key —— 席位记录一旦消失，老机器
+// 会被当成「无席位」放行，手里那份未过期 token 就能一直续期下去，解绑等于没解。
+const UNBIND_ALL_MAX_CODES = 500;
+
 app.post('/__admin/unbind-all', async (req, res) => {
   if (adminDenied(req, res)) return;
-  const jti = normJti(req.body && req.body.jti);
-  if (!jti) return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex）' });
+  const body = req.body || {};
+  const scopeAll = body.all === true || body.all === 1 || body.all === '1' || body.all === 'true';
+
+  if (scopeAll) {
+    const jtis = await stateListJtis();
+    if (!jtis) return res.status(503).json({ ok: false, err: '席位表不可读（redis 未配置或不可达）' });
+    // 与 /__admin/bindings 同一道闸：防一次请求遍历过多 redis key
+    if (jtis.length > UNBIND_ALL_MAX_CODES) {
+      return res.status(413).json({ ok: false, err: '席位表过大（' + jtis.length + ' 个码），拒绝一次性清空；请按码逐个清' });
+    }
+    const now = Date.now();
+    let released = 0, touched = 0, total = 0;
+    const codes = [];
+    for (const jti of jtis) {
+      const g = await stateGetSeats(jti);
+      if (!g.ok) {
+        // 读不到就立刻停手并明确报错：继续往下写等于把「读不到」当「已清空」，
+        // 人会误以为清干净了（这正是本系统反复强调的「必须区分读不到与空表」）。
+        return res.status(503).json({
+          ok: false, err: '读取席位表失败：' + jti,
+          releasedSoFar: released, touchedSoFar: touched,
+        });
+      }
+      let n = 0;
+      g.seats.forEach((s) => { if (!s.revoked) { s.revoked = true; s.revokedAt = now; n += 1; } });
+      total += g.seats.length;
+      if (n > 0) { await stateSet(jti, g.seats); released += n; touched += 1; }
+      codes.push({ jti: jti, released: n, total: g.seats.length });
+    }
+    // /health 的席位统计是 5 分钟缓存：不主动刷，刚清完的场会继续显示旧台数（看着像没生效）
+    try { await _refreshSeatStat(); } catch (e) { console.warn('[admin] 席位统计刷新失败:', e && e.message); }
+    console.log('[admin] ♻️ 全表清空席位：涉及码=' + jtis.length + ' 实际释放=' + released + ' 台（' + touched + ' 枚码）');
+    return res.json({
+      ok: true, scope: 'all', codeCount: jtis.length, touched: touched,
+      released: released, total: total, active: 0, codes: codes,
+      hint: '全部老机器会在下次续期时失效（最长一个 token 周期）；客户可在任意机器重新激活。',
+    });
+  }
+
+  const jti = normJti(body.jti);
+  if (!jti) return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex）；或传 all:true 清空全部' });
   const g = await stateGetSeats(jti);
   if (!g.ok) return res.status(503).json({ ok: false, err: '席位表不可读（redis 未配置或不可达）' });
   if (!g.seats.length) return res.status(404).json({ ok: false, err: '该码没有任何机器席位', jti: jti });
@@ -1481,6 +1527,7 @@ app.post('/__admin/unbind-all', async (req, res) => {
   let n = 0;
   g.seats.forEach((s) => { if (!s.revoked) { s.revoked = true; s.revokedAt = now; n += 1; } });
   await stateSet(jti, g.seats);
+  try { await _refreshSeatStat(); } catch (e) { console.warn('[admin] 席位统计刷新失败:', e && e.message); }
   console.log('[admin] ♻️ 清空席位 jti=' + jti + ' 本次释放=' + n + ' 台（共 ' + g.seats.length + ' 条记录）');
   res.json({
     ok: true, jti: jti, released: n, total: g.seats.length, active: 0,
