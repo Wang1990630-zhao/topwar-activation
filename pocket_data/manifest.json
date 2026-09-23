@@ -1,14 +1,16 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.1.6",
+  "version": "1.1.7",
   "buildDate": "2026-09-23",
   "changelog": [
-    "修复登录标签页账号行「Token」按钮颜色显示异常、不易辨认的问题"
+    "活动标签「泰坦藏宝图」修复偶发漏领：个别坐标出现藏宝图后长时间不领取的问题已解决；领取失败的坐标会自动重试，领取间隔也调整得更稳妥，避免过密请求被服务器拦截",
+    "活动标签「空投」领取时机优化：改为「宝箱落地即领」，不再提前反复空查 —— 消除领取前频繁弹出的「没有奖励」提示，领取更准更稳",
+    "登录标签修复切换账号后点「进入」长时间没反应的问题：在世界地图等非主界面点击账号「进入」现在会立即刷新并自动登录，不用再干等"
   ],
-  "fileSize": 550403,
-  "sha256": "3180019e95b89f5a743d5c1e4202f56ce5e26f32b7efb181173ab83fa30c0a7f",
+  "fileSize": 564454,
+  "sha256": "72ccc80f6fe3400acec5979242ad55ea15d4d4c51731eeba8bd4400614d0fecd",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "NlGZCTy9xBQB7609w6J4JA3R3mlDc4GJhS77AigZxp9XdC9QVlorQSMuCEDQDLjFTFk6nY7qxogcZhs0rsuHDw=="
+  "sig": "wK0s2Ym2UiiTKmCYJpYSlYH5hcSoxQf0B0aJi1OIrGVQ3wesXpCxu+lfW7hMtwA0MMqBsGBsvaDE7NZMQ5HHBA=="
 }
