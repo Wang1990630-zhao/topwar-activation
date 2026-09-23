@@ -1,14 +1,14 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "buildDate": "2026-09-23",
   "changelog": [
-    "内部优化：客户端与授权服务端的通信链路改进，界面与操作方式完全不变"
+    "内部优化：提升启动阶段的初始化速度与稳定性，界面与操作方式完全不变"
   ],
-  "fileSize": 541262,
-  "sha256": "da6dab605ad0cb8e358a04208f635fd2355dd230931c048f0c6503e6776818e8",
+  "fileSize": 544373,
+  "sha256": "8522f985d187c645f609b93367b6674b5b0f6586d59b881f85baf1630a9017f3",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "eTiqP0EzPuLw+aW4ACDRmgwSoeAGPYEY6ToU5kirVDp/+ZK0BAdIyMs2wSfFl0icfDYQiBkf0kwbmU/PsKPoCQ=="
+  "sig": "vg3mcon7Q2nQ+KMimsgVjmmrof466kz3QCCEVg8dWBkRzuUg08iZy5iVfHoEioPu3hdlfm/HjmHgVo+cb5K5BA=="
 }
