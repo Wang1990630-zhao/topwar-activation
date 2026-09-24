@@ -1,17 +1,15 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "buildDate": "2026-09-24",
   "changelog": [
-    "日常标签「沙盘演习」全面重做：改为直接向服务器发起演习，不再打开军情面板、不再靠反复点击界面 —— 演习起手更快，中途也不会被弹窗打断",
-    "「沙盘演习」VIP 达标时可「一次拉满」：把剩余次数一次申请完，不用再一格一格点",
-    "「沙盘演习」的军种和队列选择现在会被记住：面板刷新或重开程序后依然用你上次选的军种和队列（修复「明明选了空军+队列5、实际却按陆军+队列1发出」的问题）",
-    "「沙盘演习」编制更贴合游戏规则：按官方每格容量自动配兵，避免超出上限被服务器退回"
+    "「沙盘演习」修复一个常见失败：刚登录游戏、还没打开过任何战斗界面的情况下直接跑演习，会被服务器拒绝（提示超出单格兵力上限），非要点开一次别的战斗界面再跑才行 —— 现在开跑前会按你的等级自动校准兵力格数，冷启动一次就能跑通",
+    "「沙盘演习」与电脑版对齐：两边同一份实现，行为完全一致"
   ],
-  "fileSize": 612121,
-  "sha256": "697fa2b1791c2bab05b432bb85a47c348e07907efb89b0990adc1d4850105d2f",
+  "fileSize": 616435,
+  "sha256": "adf2eab597dd1ee907df7fb75271f5ba0b815ce71336cbc907262ffa332577e4",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "ulz1TSpjdJPHbEuU8ir93H65CtK+P7qUx3Mr3CUlwqF/TqwxjUO9h7Yrv2JLunVoMT2pSspTplaN5RSpX+CuAg=="
+  "sig": "kwfxgnz5CptJgVMgJq6WIdNoFrAPTdng3IocoY8+piS8jM2hJ/i1ilRpGg1kGtcLck0j7yVUdW22Q7k/AnHWBw=="
 }
