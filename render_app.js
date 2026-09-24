@@ -1722,6 +1722,239 @@ app.post('/__admin/extend', async (req, res) => {
   });
 });
 
+// ═══════════════════════════════════════════════════════════
+// 清场：**真删** redis key（purge）
+//
+// ⚠ 与 unbind* 的本质区别（动这个端点之前必读）：
+//   unbind* 是「软解绑」—— 把席位标成 revoked 而**保留记录**，唯一目的就是让 /renew 的
+//     seatIsRevoked() 能认出这台老机器并把它踢掉（否则客户卖掉电脑，旧机照样跑）。
+//   purge 是「真删」—— 记录一旦消失，seatIsRevoked() 一律返回 false（见该函数注释
+//     「读不到 / 表为空 / 席位缺失一律 false」）⇒ **已解绑的机器会复活**。
+//   ⇒ purge 只适用于「未开卖 / 没有在保客户」的清场。一旦有真实客户，
+//     删掉席位痕迹就等于把「换机拦截」废掉。
+//
+// 另外两个同键前缀后果各不相同，所以必须**分别点名**，不给「一把梭」默认值：
+//   · ptp:ext:<jti>  延期值 —— 删了 ⇒ 该码到期**缩水**回码内 exp（等于变相提前到期）
+//   · ptp:lg:<jti>   登录凭据托管 —— 删了 ⇒ 客户登录信息找不回（这就是该功能唯一用途）
+//   （黑名单不在 redis：BLACKLIST_MIDS 走环境变量、runtimeBannedMids 在内存，天然不受影响）
+//
+// 两道机械闸门（把「purge 危险」编码进系统，不靠运维记性）：
+//   ① 默认 dry-run：不显式传 force 一律只报告、不删。
+//   ② 存在**未撤销席位**（= 有机器正在用这枚码）时，必须再显式传 acceptActive 才肯删。
+//      这就是「开卖之后误跑 purge」的拦截点。
+// ═══════════════════════════════════════════════════════════
+
+const PURGE_PREFIXES = { act: 'ptp:act:', lg: 'ptp:lg:', ext: 'ptp:ext:' };
+const PURGE_MAX_KEYS = 2000;   // 单请求上限：防误触把 upstash 命令数额度打爆
+const PURGE_BATCH = 40;        // 单次 DEL 的 key 数（Upstash REST 走 URL，key 一多会被拒）
+
+/**
+ * 列出某 scope 的全部 key。
+ * **失败返回 null** —— 调用方必须区分「扫不到」与「扫到 0 个」：
+ * 把扫不到当没有，运维就会以为清干净了（本系统反复强调的那个坑）。
+ */
+async function purgeListKeys(scope) {
+  if (STATE_BACKEND !== 'redis') {
+    // memory 后端的三个 Map 存的都是**裸 jti**（无前缀），与 redis 的 key 形态不同。
+    // 这里统一返回「Map 的原始 key」，由 purgeDropKeys 决定是删 Map 条目还是 DEL 完整 key。
+    const map = scope === 'act' ? memStore : (scope === 'lg' ? memLg : memExt);
+    return Array.from(map.keys());
+  }
+  try {
+    const r = await fetch(UPSTASH_URL + '/keys/' + encodeURIComponent(PURGE_PREFIXES[scope] + '*'), {
+      headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j || !Array.isArray(j.result)) return null;
+    return j.result.map(String);
+  } catch (e) {
+    console.warn('[purge] key 扫描失败 scope=' + scope + ':', e.message);
+    return null;
+  }
+}
+
+/** 删除一批 key（入参即 purgeListKeys 的返回值形态）。返回删掉的条数；**-1 = 出错** */
+async function purgeDropKeys(scope, keys) {
+  if (!keys.length) return 0;
+  if (STATE_BACKEND !== 'redis') {
+    const map = scope === 'act' ? memStore : (scope === 'lg' ? memLg : memExt);
+    keys.forEach((k) => map.delete(k));
+    return keys.length;
+  }
+  try {
+    // Upstash REST：/del/<k1>/<k2>/... —— 逐个 encodeURIComponent（key 里的冒号不能裸传）
+    const path = keys.map((k) => encodeURIComponent(k)).join('/');
+    const r = await fetch(UPSTASH_URL + '/del/' + path, {
+      headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+    });
+    if (!r.ok) return -1;
+    const j = await r.json();
+    const n = Number(j && j.result);
+    return Number.isFinite(n) ? n : keys.length;
+  } catch (e) {
+    console.warn('[purge] 删除失败 scope=' + scope + ':', e.message);
+    return -1;
+  }
+}
+
+app.get('/__admin/purge', (req, res) => {
+  // GET 只是**部署探测口**：无 PIN 返回 401 = 新代码已在跑；404 = 还没部署。
+  if (adminDenied(req, res)) return;
+  res.json({
+    ok: true,
+    usage: 'POST /__admin/purge { scopes:["act"|"lg"|"ext"], force?, acceptActive? }',
+    scopes: Object.keys(PURGE_PREFIXES),
+    stateBackend: STATE_BACKEND,
+  });
+});
+
+app.post('/__admin/purge', async (req, res) => {
+  // 限速同样放在 adminDenied **之前**：要防的正是「离线暴力试 PIN」。
+  if (rateLimited('admin:' + clientIp(req), 30, 60 * 1000)) {
+    return res.status(429).json({ ok: false, err: '请求过于频繁，请稍后再试' });
+  }
+  if (adminDenied(req, res)) return;
+
+  const body = req.body || {};
+  const raw = Array.isArray(body.scopes) ? body.scopes : (body.scopes ? [body.scopes] : []);
+  const scopes = [];
+  for (const s of raw) {
+    const k = String(s == null ? '' : s).trim().toLowerCase();
+    if (!PURGE_PREFIXES[k]) {
+      return res.status(400).json({
+        ok: false,
+        err: 'scopes 含非法值 "' + String(s) + '"；只接受 ' + Object.keys(PURGE_PREFIXES).join(' / '),
+      });
+    }
+    if (scopes.indexOf(k) < 0) scopes.push(k);
+  }
+  if (!scopes.length) {
+    return res.status(400).json({
+      ok: false,
+      err: '必须显式指定 scopes（' + Object.keys(PURGE_PREFIXES).join(' / ') + '）：' +
+        '这三个前缀的后果完全不同，所以不提供「一把梭」的默认值。',
+    });
+  }
+
+  const on = function (v) { return v === true || v === 1 || v === '1' || v === 'true'; };
+  const force = on(body.force);
+  const acceptActive = on(body.acceptActive);
+  const ip = clientIp(req);
+
+  // ── 第一步：把事实拿全（扫三类 key）──
+  const detail = {};
+  let totalKeys = 0;
+  for (const s of scopes) {
+    const keys = await purgeListKeys(s);
+    if (keys === null) {
+      return res.status(503).json({
+        ok: false, err: '扫描失败：' + s + '（redis 未配置或不可达）—— 不继续，避免把「扫不到」当「已清空」',
+      });
+    }
+    if (keys.length > PURGE_MAX_KEYS) {
+      return res.status(413).json({
+        ok: false,
+        err: s + ' 有 ' + keys.length + ' 个 key，超过单次上限 ' + PURGE_MAX_KEYS + '；请分批清',
+      });
+    }
+    detail[s] = { keys: keys.length, sample: keys.slice(0, 5) };
+    totalKeys += keys.length;
+  }
+
+  // ── 第二步：闸门②「有机器正在占用」──
+  // 只在要动 act 时才算（lg/ext 不影响授权执法）。判据用 activeSeats 而不是「是否在保」：
+  // 服务端根本不存码内 exp（席位对象只有 mid / 时间戳 / revoked），而「有未撤销席位」
+  // 恰恰是更保守、更直白的信号 —— 它意味着「有机器正拿这枚码在跑」。
+  let activeSeatCount = 0;
+  let activeCodes = 0;
+  if (scopes.indexOf('act') >= 0) {
+    const actKeys = await purgeListKeys('act');
+    if (actKeys === null) {
+      return res.status(503).json({ ok: false, err: '读取席位列表失败（redis 不可达）' });
+    }
+    for (const k of actKeys) {
+      const g = await stateGetSeats(String(k).replace(/^ptp:act:/, ''));
+      if (!g.ok) {
+        return res.status(503).json({
+          ok: false, err: '读取席位失败：' + k + ' —— 不继续，避免把「读不到」当「无占用」',
+        });
+      }
+      const n = activeSeats(g.seats).length;
+      if (n) { activeSeatCount += n; activeCodes += 1; }
+    }
+  }
+
+  const base = {
+    scopes: detail, totalKeys: totalKeys,
+    activeSeats: activeSeatCount, activeCodes: activeCodes,
+    stateBackend: STATE_BACKEND,
+  };
+
+  // ── 第三步：dry-run（**永远放行** —— 它一个字节都不删，没有理由挡）──
+  // ⚠ 闸门②的判定刻意放在 dry-run **之后**：否则「有机器在用时连看一眼报告都不行」，
+  //   运维必须先加 acceptActive 才看得到事实，属于本末倒置（2026-09-24 冒烟 T4 抓出）。
+  const wouldBlock = activeSeatCount > 0 && !acceptActive;
+  if (!force) {
+    console.log('[admin] 🔍 purge dry-run scopes=' + scopes.join(',') +
+      ' keys=' + totalKeys + ' activeSeats=' + activeSeatCount + ' ip=' + ip);
+    return res.json(Object.assign({}, base, {
+      ok: true, dryRun: true, wouldBlock: wouldBlock,
+      hint: '这是 dry-run（**没有删任何东西**）。确认无误后加 force:true 再跑。',
+      warn: '⚠ 真删不可撤销：席位痕迹消失后，已解绑的机器会复活（换机拦截失效）。' +
+        (wouldBlock ? ' 另：当前有 ' + activeSeatCount + ' 台机器正在占用，真删还需 acceptActive。' : ''),
+    }));
+  }
+
+  // ── 第四步：闸门②（只拦**真要删**的动作）──
+  if (wouldBlock) {
+    console.log('[admin] ⛔ purge 被挡：有 ' + activeSeatCount + ' 台机器正在占用 ip=' + ip);
+    return res.status(409).json(Object.assign({}, base, {
+      ok: false, blocked: true,
+      err: '检测到 ' + activeSeatCount + ' 台机器正在占用 ' + activeCodes + ' 枚码。' +
+        'purge 会**真删**席位记录，使「已解绑的机器复活」（换机拦截随之失效）。' +
+        '若确认这些都不是在保客户（未开卖 / 只有自己的测试机），加 acceptActive 再跑。',
+    }));
+  }
+
+  // ── 第五步：真删（分批）──
+  const deleted = {};
+  const failed = {};
+  for (const s of scopes) {
+    const keys = await purgeListKeys(s);
+    if (keys === null) { failed[s] = 'rescan-failed'; continue; }
+    let done = 0;
+    for (let i = 0; i < keys.length; i += PURGE_BATCH) {
+      const n = await purgeDropKeys(s, keys.slice(i, i + PURGE_BATCH));
+      if (n < 0) { failed[s] = 'del-failed'; break; }
+      done += n;
+    }
+    deleted[s] = done;
+  }
+
+  // ── 第四步：复核（验证，而不是假定）──
+  const left = {};
+  for (const s of scopes) {
+    const k = await purgeListKeys(s);
+    left[s] = k === null ? null : k.length;   // null 明确表示「复核不出来」，不与 0 混淆
+  }
+
+  try { await _refreshSeatStat(); } catch (e) {
+    console.warn('[admin] purge 后席位统计刷新失败:', e && e.message);
+  }
+
+  const allGone = scopes.every((s) => left[s] === 0);
+  console.log('[admin] 🧹 purge 完成 scopes=' + scopes.join(',') +
+    ' deleted=' + JSON.stringify(deleted) + ' left=' + JSON.stringify(left) +
+    ' activeSeatsBefore=' + activeSeatCount + ' ip=' + ip);
+  return res.json(Object.assign({}, base, {
+    ok: allGone && !Object.keys(failed).length,
+    dryRun: false, deleted: deleted, failed: failed, left: left, cleared: allGone,
+    hint: 'redis 已按 scope 清空。若还要恢复「换机拦截」，让客户在新机器上激活即可 —— ' +
+      '空表按首次激活处理；额度（码内 machines）仍然生效。',
+  }));
+});
+
 // 释放一个席位 —— 换机的唯一出口
 app.post('/__admin/unbind', async (req, res) => {
   if (adminDenied(req, res)) return;
