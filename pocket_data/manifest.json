@@ -1,15 +1,16 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.1.9",
+  "version": "1.2.0",
   "buildDate": "2026-09-24",
   "changelog": [
-    "登录标签：切换账号改为「只刷新页面」，不再重启整个程序 —— 从点下去到登进新号只需 2-5 秒（原来 10-20 秒），过程中程序窗口不会再消失、也不会闪退",
-    "修复「检查更新」失败时界面一片空白、让人分不清是「没有新版本」还是「连不上网」的问题：现在拉不到更新清单会明确显示「检查更新失败 · 连不上更新服务器」并给出重试按钮，任务面板右上角的按钮也会变色提示；同时后台会在 45 秒后自动再试（最多 2 次）"
+    "修复任务面板「重命名」按钮点了没反应的问题：现在点它会弹出面板自带的输入窗口，改完配置名立刻生效（保存/加载配置按钮不受影响，照常使用）",
+    "未激活时打开程序会直接弹出激活码窗口，不激活就用不了面板 —— 这个窗口在有正确激活码之前关不掉；已激活的用户不受影响，正常使用",
+    "登录标签纳入激活保护：未激活时点账号后面的「进入」会提示先激活，不再能直接登录或切换账号"
   ],
-  "fileSize": 576645,
-  "sha256": "c24c2a47db07acc3ca5c2e8f697173bdef18608f912a4bedf05e777f2b949540",
+  "fileSize": 585856,
+  "sha256": "1c64fc6be6537b303a4f19f36bf76661269e5445720216cee5fcd441a917c14d",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "9PKhkDgPp4L/NTh8ugNV+fnMEoS+Owzf7aisOv85oMWN4rtPDBTZDjdf8gMW8v+ZpOAwvVQMtpIrkCX5QQ/oAA=="
+  "sig": "gLlvJKo+oSGaPCzFnQB7fkYcPb4MJ357/g12BPZUKMKJzVS4lv36t2v//XytnydfppSz8gzw0SExMU0IaV65CQ=="
 }
