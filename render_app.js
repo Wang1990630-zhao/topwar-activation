@@ -540,6 +540,93 @@ async function lgListJtis() {
 }
 
 // ═══════════════════════════════════════════════════════════
+// 服务端延期（v7，2026-09-24）— 让客户「不换码」就刷新到期时间
+//
+// 问题：到期时间写在激活码里、由签名保护，而服务端**没有码的台账**（码是离线签的）
+//   ⇒ /renew 只能「用旧 token 换新 token」，推不动 hardExp
+//   ⇒ 客户每次续费都必须换码 + 在面板粘一次（多开时每个窗口都要粘一遍）。
+//
+// 做法：按 jti 记一个延期值，/verify 与 /renew 取「延期值优先，否则回落码内 exp」。
+//   客户零操作，最长一个续期周期（5 分钟）自动拿到新到期时间；
+//   jti 不变 ⇒ 席位表 ptp:act:<jti>、凭据表 ptp:lg:<jti> 都不断链。
+//
+// key：ptp:ext:<jti>，值为**绝对毫秒时间戳**（不是「天数」—— 天数会叠加、改语义后有歧义）
+//
+// ★ 读端为什么是「存在即覆盖」而不是 max(码exp, ext)：
+//   若取 max，则 `extend --set <过去时间>`（退款／即时停用）**永远不生效** —— max 会选中
+//   码内那个更大的值。所以读端一律「ext > 0 就用 ext」，「只增不减」的防手抖保护放在**写端**。
+// ★ 失败退化（安全）：redis 读不到／未设过 ⇒ ext = 0 ⇒ 回落码内 exp ⇒ **永不比原来短**，
+//   不会误伤已付费客户。
+// ★ 与授权判定链的关系：只改 hardExp 这一个取值来源，八道闸（验签／黑名单×2／mid 一致性／
+//   席位 revoked／窗口额度）逐字不动 ⇒ 延期只让「时间变长」，不会让「不该用的人能用」。
+// ═══════════════════════════════════════════════════════════
+
+const EXT_PREFIX = 'ptp:ext:';
+const memExt = new Map();
+
+/** 读一枚码的延期值（绝对毫秒）。0 = 未设过／读不到 ⇒ 调用方回落码内 exp */
+async function extGet(jti) {
+  const key = normJti(jti);
+  if (!key) return 0;
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const r = await fetch(UPSTASH_URL + '/get/' + encodeURIComponent(EXT_PREFIX + key), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      if (!r.ok) return 0;
+      const j = await r.json();
+      const n = Number(j && j.result);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch (e) {
+      console.warn('[ext] 延期值读取失败，按「无延期」处理:', e.message);
+      return 0;
+    }
+  }
+  const n = Number(memExt.get(key));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** 写延期值。ms <= 0 表示**清除**延期（删 key），让到期回落到码内 exp */
+async function extSet(jti, ms) {
+  const key = normJti(jti);
+  if (!key) return false;
+  const n = Number(ms);
+  const clearing = !Number.isFinite(n) || n <= 0;
+  if (STATE_BACKEND === 'redis') {
+    try {
+      if (clearing) {
+        // Upstash REST：/del/<key> 删键。失败也不抛 —— 退化成「仍按原延期」，不影响授权。
+        await fetch(UPSTASH_URL + '/del/' + encodeURIComponent(EXT_PREFIX + key), {
+          headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+        });
+        return true;
+      }
+      await fetch(
+        UPSTASH_URL + '/set/' + encodeURIComponent(EXT_PREFIX + key) + '/' +
+          encodeURIComponent(String(Math.round(n))),
+        { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } }
+      );
+      return true;
+    } catch (e) {
+      console.warn('[ext] 延期值写入失败:', e.message);
+      return false;
+    }
+  }
+  if (clearing) memExt.delete(key);
+  else memExt.set(key, Math.round(n));
+  return true;
+}
+
+/**
+ * 生效到期时间 —— /verify 与 /renew 的**唯一**取值口（两处各写一套必然走偏）。
+ * ext 存在 ⇒ 用它（允许被显式写到过去 = 即时停用）；否则回落码内 exp。
+ */
+async function effHardExp(jti, codeExp) {
+  const ext = await extGet(jti);
+  return ext > 0 ? ext : (Number(codeExp) || 0);
+}
+
+// ═══════════════════════════════════════════════════════════
 // 席位表读取（v5 席位执法专用）— 必须能区分「读不到」与「空表」
 //
 // stateGet() 读失败时返回 []，与「这枚码还没有任何席位」无法区分。执法点若把
@@ -839,10 +926,13 @@ app.post('/verify', async (req, res) => {
     }
 
     // 4. 过期检查（用服务器时间）
-    const hardExp = new Date(payload.exp).getTime();
-    if (isNaN(hardExp)) {
+    //    hardExp = **生效**到期：服务端延期值（若有）优先，否则用码内 exp（见 EXT 区注释）。
+    //    ⇒ 管理员 `_admin.js extend` 之后，客户**不换码**也能在下次激活/续期拿到新时间。
+    const codeExp = new Date(payload.exp).getTime();
+    if (isNaN(codeExp)) {
       return res.json({ ok: false, error: '到期时间解析失败' });
     }
+    const hardExp = await effHardExp(payload.jti, codeExp);
     const now = Date.now();
     if (now >= hardExp) {
       return res.json({ ok: false, expired: true, error: '激活码已过期' });
@@ -1031,7 +1121,12 @@ app.post('/renew', async (req, res) => {
     }
 
     const now = Date.now();
-    if (now >= claims.hardExp) {
+    // ★ 生效到期 = 服务端延期值（若有）优先，否则 token 里的 hardExp。
+    //   这条让「管理员延期」无需换码就生效：客户下一个续期周期自动拿到新到期时间。
+    //   ⚠ 下面 claims.exp（token 自身短期到期）**逐字不动** —— 断网兜底窗口必须保持 24h，
+    //     把它一并拉长就是安全退化（见 render_app.js 顶部的短期化说明）。
+    const effHard = await effHardExp(claims.jti, Number(claims.hardExp) || 0);
+    if (now >= effHard) {
       return res.json({ ok: false, error: '授权已到期，请重新激活', expired: true });
     }
     if (now >= claims.exp) {
@@ -1138,12 +1233,12 @@ app.post('/renew', async (req, res) => {
       });
     }
 
-    const tokenExp = Math.min(claims.hardExp, now + TOKEN_TTL_HOURS * 3600 * 1000);
+    const tokenExp = Math.min(effHard, now + TOKEN_TTL_HOURS * 3600 * 1000);
     const next = signToken({
       mid: claims.mid,                    // ★ v5：续期后 token 仍绑同一台机器
       iat: now,
       exp: tokenExp,
-      hardExp: claims.hardExp,
+      hardExp: effHard,
       jti: claims.jti,
       maxSlots: maxSlots,
       machineCount: Number(claims.machineCount) || 0,
@@ -1156,8 +1251,8 @@ app.post('/renew', async (req, res) => {
       uid: claims.uid || null,
       token: next,
       tokenExp: tokenExp,
-      hardExp: claims.hardExp,
-      expireUtc: new Date(claims.hardExp).toISOString(),
+      hardExp: effHard,
+      expireUtc: new Date(effHard).toISOString(),
       // 窗口额度（0 = 不限）—— 客户端每次续期都会刷新本地缓存的额度
       maxSlots: maxSlots,
       slot: slot,
@@ -1505,6 +1600,125 @@ app.get('/__admin/logins', async (req, res) => {
     codes.push({ jti: jti, slots: g.data });
   }
   res.json({ ok: true, stateBackend: STATE_BACKEND, codeCount: codes.length, codes: codes });
+});
+
+// ── 服务端延期（v7）—— 客户**不换码**就能刷新到期时间 ──
+//
+// 语义与 keygen_v5.js 的 renew **对齐**（两处各写一套必然走偏）：
+//   base   = max(now, 当前生效到期)
+//   target = base + days（或 until 指定的绝对时间）
+//   默认 mode='add' 只增不减（手抖不会把已付费客户写短）；
+//   mode='set' 才允许写短 —— 那是「退款 / 即时停用」的手段，顺手补上了
+//   「旧码在它自己的 exp 之前永远有效」那个洞（停用不必再去改 Render 环境变量 + 重启）。
+//
+// body: { jti, codeExp?, days?, until?, mode?, clear? }
+//   · jti     必填（16 位 hex）
+//   · codeExp 这枚码自身的到期毫秒，由 _admin.js 从激活码解析后传入；
+//             传裸 jti 时为 0（未知）⇒ **默认模式下拒绝执行**，免得把长授权写短。
+//   · days    增加天数（>0，可小数）—— 与 until 二选一
+//   · until   绝对到期（ISO 时间串 或 毫秒时间戳）
+//   · mode    'set' ⇒ 允许写短（含写到过去 = 立刻停用）；缺省 = 只增不减
+//   · clear   true ⇒ 删掉延期值（撤销此前延期，到期回落码内 exp）
+app.get('/__admin/extend', (req, res) => {
+  // GET 只是**部署探测口**：无 PIN 返回 401 = 新代码已在跑；404 = 还没部署。
+  // （本项目既有探测法就是「admin 端点无 PIN ⇒ 401」；而 POST-only 路由对 GET 会落 404，
+  //   那种 404 与「未部署」无法区分，所以这里补一个 GET 壳。）
+  if (adminDenied(req, res)) return;
+  res.json({
+    ok: true,
+    usage: 'POST /__admin/extend { jti, codeExp?, days?|until?, mode?, clear? }',
+    stateBackend: STATE_BACKEND,
+  });
+});
+
+app.post('/__admin/extend', async (req, res) => {
+  // ★ 限速放在 adminDenied **之前**：这道闸要防的正是「离线暴力试 PIN」，
+  //   放在认证之后只剩「防已认证的滥用」，等于没防。
+  //   （既有 admin 路由均无限速，属遗留问题 —— 本轮只给新增端点补，未扩面改其它路由。）
+  if (rateLimited('admin:' + clientIp(req), 30, 60 * 1000)) {
+    return res.status(429).json({ ok: false, err: '请求过于频繁，请稍后再试' });
+  }
+  if (adminDenied(req, res)) return;
+
+  const body = req.body || {};
+  const jti = normJti(body.jti);
+  if (!jti) {
+    return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex；可用 keygen_v5.js info <激活码> 查）' });
+  }
+
+  const now = Date.now();
+  const have = await extGet(jti);              // 已设过的延期值（0 = 没设过）
+  const codeExp = Number(body.codeExp) || 0;   // 码内 exp（调用方解析；0 = 未知）
+  const cur = Math.max(codeExp, have);         // 当前生效到期
+  const base = Math.max(now, cur);
+
+  // 清除延期
+  const isClear = body.clear === true || body.clear === 1 ||
+    body.clear === '1' || body.clear === 'true';
+  if (isClear) {
+    const okc = await extSet(jti, 0);
+    if (!okc) return res.status(503).json({ ok: false, err: '延期清除失败（redis 不可达？）' });
+    console.log('[admin] 🧹 清除延期 jti=' + jti + ' 原值=' +
+      (have ? new Date(have).toISOString() : '无') + ' ip=' + clientIp(req));
+    return res.json({
+      ok: true, jti: jti, cleared: true, prev: have || null,
+      stateBackend: STATE_BACKEND,
+      hint: '该码的到期已回落到激活码自身的 exp。客户无需操作。',
+    });
+  }
+
+  // 目标时间
+  let target;
+  if (body.until !== undefined && body.until !== null && body.until !== '') {
+    target = (typeof body.until === 'number' || /^\d+$/.test(String(body.until).trim()))
+      ? Number(body.until)
+      : new Date(String(body.until)).getTime();
+    if (!Number.isFinite(target)) {
+      return res.status(400).json({
+        ok: false,
+        err: 'until 解析失败：应为 ISO 时间（2027-01-01T00:00:00Z）或毫秒时间戳',
+      });
+    }
+  } else {
+    const days = Number(body.days);
+    if (!Number.isFinite(days) || days <= 0) {
+      return res.status(400).json({ ok: false, err: '需要 days（>0，可为小数）或 until' });
+    }
+    target = base + days * 86400000;
+  }
+
+  const isSet = String(body.mode || '').toLowerCase() === 'set';
+
+  // 默认模式（只增不减）在「当前到期未知」时必须拒绝：
+  //   否则 base 只能取 now ⇒ 会把客户**还剩很久**的授权写短。传激活码即可解。
+  if (!isSet && cur <= 0) {
+    return res.status(409).json({
+      ok: false,
+      err: '当前生效到期未知：这枚 jti 既没设过延期，本次也没带码内 exp。' +
+        '默认模式按 now 起算会把客户原有授权写短。请改传激活码（自动解析 jti+exp），' +
+        '或加 --set 显式覆盖。',
+    });
+  }
+
+  // 只增不减：绝不让「已被延过期」的码因为一次手抖而变短（--set 才绕过）
+  let next = target;
+  if (!isSet && have > 0 && target < have) next = have;
+
+  const okw = await extSet(jti, next);
+  if (!okw) return res.status(503).json({ ok: false, err: '延期写入失败（redis 不可达？）' });
+
+  const addedDays = Math.round(((next - base) / 86400000) * 100) / 100;
+  console.log('[admin] ⏱ 延期 jti=' + jti + ' mode=' + (isSet ? 'set' : 'add') +
+    ' 原到期=' + (cur ? new Date(cur).toISOString() : '未知') +
+    ' → ' + new Date(next).toISOString() + ' days=' + addedDays + ' ip=' + clientIp(req));
+  return res.json({
+    ok: true, jti: jti, mode: isSet ? 'set' : 'add',
+    prevExt: have || null, codeExp: codeExp || null,
+    base: base, target: next, addedDays: addedDays,
+    expireUtc: new Date(next).toISOString(),
+    stateBackend: STATE_BACKEND,
+    hint: '客户无需任何操作 —— 最长一个续期周期（5 分钟）自动生效；jti 未变，席位与凭据不断链。',
+  });
 });
 
 // 释放一个席位 —— 换机的唯一出口
