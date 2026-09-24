@@ -1,16 +1,16 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "buildDate": "2026-09-24",
   "changelog": [
-    "修复任务面板「重命名」按钮点了没反应的问题：现在点它会弹出面板自带的输入窗口，改完配置名立刻生效（保存/加载配置按钮不受影响，照常使用）",
-    "未激活时打开程序会直接弹出激活码窗口，不激活就用不了面板 —— 这个窗口在有正确激活码之前关不掉；已激活的用户不受影响，正常使用",
-    "登录标签纳入激活保护：未激活时点账号后面的「进入」会提示先激活，不再能直接登录或切换账号"
+    "更新通道更可靠：修复个别机器上「明明已激活、却检查不到新版本」的情况",
+    "程序体积明显减小（打包改用高压缩），下载更快",
+    "多开窗口的额度校验更严格：超过激活码授权窗口数的实例会被明确拦下并说明原因"
   ],
-  "fileSize": 585856,
-  "sha256": "1c64fc6be6537b303a4f19f36bf76661269e5445720216cee5fcd441a917c14d",
+  "fileSize": 586865,
+  "sha256": "67dee1a85062e60afc7c83a725b25efe320ceae316cf1871599f9fbb40f246d8",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "gLlvJKo+oSGaPCzFnQB7fkYcPb4MJ357/g12BPZUKMKJzVS4lv36t2v//XytnydfppSz8gzw0SExMU0IaV65CQ=="
+  "sig": "3ViomaPiFXNc5o3ubBITMM/dkFIqbpGhQ02M0oL1RJQWuKFYgATgTbppQlAgdm4FEQsIepR9gPq21S+EBXWCBg=="
 }
