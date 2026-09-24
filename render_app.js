@@ -1266,7 +1266,14 @@ async function payloadGatePass(req, res) {
 
 app.get('/payload/manifest', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  if (!(await payloadGatePass(req, res))) return;
+  // ★ 2026-09-24：**清单不纳入 token 门禁**（门禁只罩下面的 /payload/enc）。三条理由：
+  //   ① 清单里没有一个字的脚本 —— 只有 version/changelog/fileSize/sha256/签名（可公开元数据）；
+  //   ② legacy 端点 /script/manifest 不受门禁、且免费提供等价的版本信息
+  //      ⇒ 罩住它也挡不住任何东西，只让 `/payload/*` 这个前缀看起来比实际更严；
+  //   ③ 面板的「检查更新」是**页面自己的裸 XHR**（`update_panel_src.js` 的 ptpFetchManifest，
+  //      跨域且不带 Authorization —— 服务端 CORS 白名单也没有 Authorization）
+  //      ⇒ 罩住它只会让每次检查先白吃一个 401 再走 legacy 兜底。
+  //   ⇒ 「门的语义 = 保护脚本本体」，故只罩 /payload/enc。**别顺手把这行加回来。**
 
   let raw;
   try {
