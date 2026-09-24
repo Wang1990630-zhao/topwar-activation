@@ -343,20 +343,46 @@ function codeSignData(p) {
 // 客户端物理上只能分配到 1..SLOT_MAX 号槽位，额度给再大也没意义。
 const SLOT_MAX = Number(process.env.SLOT_MAX) > 0 ? Number(process.env.SLOT_MAX) : 8;
 
+// 槽位号的「非法」哨兵 —— 必须与「未上报(0)」严格区分（2026-09-24 安全评估）。
+// 旧实现把两者都算成 0，而 0 的语义是「不做额度判定」⇒ 越界值顺手领走了
+// 「只该给无注入客户端的宽容」⇒ 一个 `--slot=9` 命令行参数即可无限开窗。
+const SLOT_INVALID = -1;
+
+// 是否收紧「有限额却未上报槽位」（默认收紧）。
+// 客户端不会上报 0：_actSlot() 返回 0 时它干脆不把 slot 放进请求体
+// （见 _p3_build.js L464 `if (slot > 0) reqBody.slot = slot;`），所以
+// 「未上报」只可能来自「无注入的旧客户端」或「刻意不发字段的越界客户端」。
+// 而 main.js 用 additionalArguments **同步**注入槽位（不依赖异步 executeJavaScript），
+// 正规 EXE 一定带号 ⇒ 本项目至今从未对外分发 ⇒ 收紧零误伤。
+// 要回退旧宽松语义：设环境变量 SLOT_STRICT=0。
+const SLOT_STRICT = String(process.env.SLOT_STRICT || '1') !== '0';
+
 /**
- * 归一化客户端上报的槽位号。
- * 返回 0 表示「未上报 / 非法」—— 调用方据此**不做额度判定**（宽松放行）。
- * 为什么宽松：老 EXE 没有槽位号注入（window.ptpNative.slot 不存在），
- * 若把「未上报」也当超限，一开额度就会把无注入的客户端全部打死。
- * 而额度要防的是「付费用户私下多开」，这类用户跑的一定是正规 EXE。
+ * 归一化客户端上报的槽位号 —— **三态**，绝不能把「没报」和「乱报」压成一个值。
+ *
+ *   返回 0                = 「未上报」（客户端根本没带这个字段）
+ *   返回 1..SLOT_MAX      = 合法槽位号
+ *   返回 SLOT_INVALID(-1) = 「报了值但不合法」（0 / 非数字 / 越界）⇒ 调用方**必须拒绝**
+ *
+ * 为什么必须区分（2026-09-24 安全评估实测发现）：
+ *   旧实现在第三态也返回 0，而 0 的语义是「不做额度判定」⇒ 越界值顺手领走了
+ *   只该给无注入客户端的宽容。后果：`--slot=9`（在快捷方式后面加一个命令行参数，
+ *   零技术门槛、不需要改任何代码）即可绕过窗口额度，991 个越界号每个都能免检开一个窗口。
+ *   识别失败被当成了「缺席」而不是「可疑」—— 是归一化的方向本身错了。
+ *
+ * 为什么「未上报」仍宽松：老 EXE 没有槽位号注入（window.ptpNative.slot 不存在），
+ *   若把「未上报」也当超限，一开额度就会把无注入的客户端全部打死。
+ *   要收紧这一档请用 SLOT_STRICT（见常量定义处）。
+ *
  * @param {*} v
- * @returns {number} 0 或 1..SLOT_MAX
+ * @returns {number} 0、1..SLOT_MAX、或 SLOT_INVALID
  */
 function normSlot(v) {
   const s = String(v == null ? '' : v).trim();
-  if (!/^[0-9]{1,3}$/.test(s)) return 0;
+  if (s === '') return 0;                            // 真的没报 ⇒ 未上报（宽松）
+  if (!/^[0-9]{1,3}$/.test(s)) return SLOT_INVALID;   // 报了非数字 ⇒ 可疑
   const n = parseInt(s, 10);
-  if (n <= 0 || n > SLOT_MAX) return 0;
+  if (n <= 0 || n > SLOT_MAX) return SLOT_INVALID;    // 0 / 越界 ⇒ 可疑
   return n;
 }
 
@@ -715,6 +741,8 @@ app.get(['/', '/health'], (req, res) => {
     minPayloadVersion: MIN_PAYLOAD_VERSION || null,
     // 窗口额度：客户端槽位号上限（= 客户端 slot-lock 的 DEFAULT_MAX_SLOTS）
     slotMax: SLOT_MAX,
+    // 「有限额却未上报槽位」是否收紧（2026-09-24 安全加固）。远程确认用，不必翻日志。
+    slotStrict: SLOT_STRICT ? 'on' : 'off',
   });
 });
 
@@ -752,11 +780,24 @@ app.post('/verify', async (req, res) => {
     const mid = normMid(body.mid);
     const uid = normUid(body.uid);
     const code = String(body.code || '').trim();
-    // 客户端实例的槽位号（1..SLOT_MAX）；老 EXE 不带 ⇒ 0 ⇒ 不做额度判定
+    // 客户端实例的槽位号：0=未上报、1..SLOT_MAX=合法、SLOT_INVALID=非法（见 normSlot）
     const slot = normSlot(body.slot);
 
     if (!mid) return res.json({ ok: false, error: '缺少或无效的设备标识（mid）' });
     if (!code) return res.json({ ok: false, error: '请输入激活码' });
+
+    // ⛔ 槽位号非法 ⇒ 立即拒绝，不进入解码 / 席位流程。
+    // 这是「加一个 --slot 参数换无限窗口」的封堵点：越界值不再被归一成「未上报」而免检。
+    // 正规客户端只可能上报 1..SLOT_MAX（客户端物理上限 DEFAULT_MAX_SLOTS），故零误伤。
+    if (slot === SLOT_INVALID) {
+      console.log('[verify] ⛔ 拒绝：槽位号非法 slot=' + JSON.stringify(body.slot) +
+        ' mid=' + mid.slice(0, 8) + ' ip=' + ip);
+      return res.json({
+        ok: false, slotLimit: true, slot: 0, maxSlots: SLOT_MAX,
+        error: '程序窗口标识非法（' + String(body.slot).slice(0, 12) +
+          '）。请关闭多余的窗口，用正常方式（快捷方式）重新打开程序后重试。',
+      });
+    }
 
     // 1. 解码
     let payload;
@@ -814,9 +855,22 @@ app.post('/verify', async (req, res) => {
     // 6a. 窗口额度（按「同时开几个程序窗口」授权）
     // 这是「卖几个窗口」的执法点：客户端每个实例激活时上报自己的槽位号，
     // 超出额度直接拒绝 —— 第 N+1 个窗口拿不到 token，任务起不来。
-    // slot=0 表示「客户端没上报」（老 EXE 无注入），宽松放行，见 normSlot 注释。
     // ⚠ 必须放在 6b 之前：否则超限被拒的那次激活会白白吃掉一个账号额度。
     const slots = Number(payload.slots) || 0;
+    // ① 有额度却「未上报槽位」⇒ 收紧时直接拒绝。
+    //    正规 EXE 一定带号（main.js 用 additionalArguments **同步**注入，不依赖异步
+    //    executeJavaScript），未上报只可能来自「无注入的老客户端」或「刻意不带字段的
+    //    越界客户端」（--slot>=100 时 _actSlot() 归 0 ⇒ 请求体里干脆没有 slot 字段）。
+    //    本项目从未对外分发 ⇒ 不存在前一种 ⇒ 零误伤。要回退宽松：SLOT_STRICT=0。
+    if (SLOT_STRICT && slots > 0 && slot === 0) {
+      console.log('[verify] ⛔ 拒绝：有限额但未上报槽位 jti=' + (payload.jti || '-') +
+        ' mid=' + mid.slice(0, 8) + ' ip=' + ip);
+      return res.json({
+        ok: false, slotLimit: true, slot: 0, maxSlots: slots,
+        error: '无法确认程序窗口编号。请用正常方式（快捷方式）启动程序后重试。',
+      });
+    }
+    // ② 超出额度 ⇒ 拒绝
     if (slots > 0 && slot > slots) {
       console.log('[verify] ⛔ 拒绝：超出窗口额度 slot=' + slot + '/' + slots +
         ' uid=' + uid + ' jti=' + (payload.jti || '-') + ' ip=' + ip);
@@ -957,8 +1011,20 @@ app.post('/renew', async (req, res) => {
     const token = String(body.token || '').trim();
     if (!token) return res.json({ ok: false, error: '缺少 token' });
 
-    // 客户端实例的槽位号（1..SLOT_MAX）；老 EXE 不带 ⇒ 0 ⇒ 不做额度判定
+    // 客户端实例的槽位号：0=未上报、1..SLOT_MAX=合法、SLOT_INVALID=非法（见 normSlot）
     const slot = normSlot(body.slot);
+
+    // ⛔ 槽位号非法 ⇒ 直接拒绝（与 /verify 同一把尺子）。
+    // 拦的是「本地槽位缓存被改大」这类情形：越界值不再归一成 0 而绕过下方额度复核。
+    if (slot === SLOT_INVALID) {
+      console.log('[renew] ⛔ 拒绝：槽位号非法 slot=' + JSON.stringify(body.slot) +
+        ' ip=' + ip);
+      return res.json({
+        ok: false, invalid: true, slotLimit: true, slot: 0, maxSlots: SLOT_MAX,
+        error: '程序窗口标识非法（' + String(body.slot).slice(0, 12) +
+          '）。请关闭多余的窗口，用正常方式（快捷方式）重新打开程序后重试。',
+      });
+    }
 
     const claims = verifyToken(token);
     if (!claims) {
@@ -1052,6 +1118,16 @@ app.post('/renew', async (req, res) => {
     // 这一道拦的是「客户端本地缓存被改大后继续要 token」以及
     // 「管理员事后调小额度」两种场景。返回 invalid 是权威判定，客户端会停机。
     const maxSlots = Number(claims.maxSlots) || 0;
+    // ① 有额度却「未上报槽位」⇒ 收紧时拒绝（理由同 /verify 的 6a）。
+    if (SLOT_STRICT && maxSlots > 0 && slot === 0) {
+      console.log('[renew] ⛔ 拒绝：有限额但未上报槽位 jti=' + (claims.jti || '-') +
+        ' mid=' + String(claims.mid || '-').slice(0, 8) + ' ip=' + ip);
+      return res.json({
+        ok: false, invalid: true, slotLimit: true, slot: 0, maxSlots: maxSlots,
+        error: '无法确认程序窗口编号。请用正常方式（快捷方式）启动程序后重试。',
+      });
+    }
+    // ② 超出额度 ⇒ 拒绝
     if (maxSlots > 0 && slot > maxSlots) {
       console.log('[renew] ⛔ 拒绝：超出窗口额度 slot=' + slot + '/' + maxSlots +
         ' mid=' + String(claims.mid || '-').slice(0, 8) + ' ip=' + ip);
