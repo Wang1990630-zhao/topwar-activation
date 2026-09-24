@@ -1,16 +1,17 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "buildDate": "2026-09-24",
   "changelog": [
-    "更新通道更可靠：修复个别机器上「明明已激活、却检查不到新版本」的情况",
-    "程序体积明显减小（打包改用高压缩），下载更快",
-    "多开窗口的额度校验更严格：超过激活码授权窗口数的实例会被明确拦下并说明原因"
+    "日常标签「沙盘演习」全面重做：改为直接向服务器发起演习，不再打开军情面板、不再靠反复点击界面 —— 演习起手更快，中途也不会被弹窗打断",
+    "「沙盘演习」VIP 达标时可「一次拉满」：把剩余次数一次申请完，不用再一格一格点",
+    "「沙盘演习」的军种和队列选择现在会被记住：面板刷新或重开程序后依然用你上次选的军种和队列（修复「明明选了空军+队列5、实际却按陆军+队列1发出」的问题）",
+    "「沙盘演习」编制更贴合游戏规则：按官方每格容量自动配兵，避免超出上限被服务器退回"
   ],
-  "fileSize": 586865,
-  "sha256": "67dee1a85062e60afc7c83a725b25efe320ceae316cf1871599f9fbb40f246d8",
+  "fileSize": 612121,
+  "sha256": "697fa2b1791c2bab05b432bb85a47c348e07907efb89b0990adc1d4850105d2f",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "3ViomaPiFXNc5o3ubBITMM/dkFIqbpGhQ02M0oL1RJQWuKFYgATgTbppQlAgdm4FEQsIepR9gPq21S+EBXWCBg=="
+  "sig": "ulz1TSpjdJPHbEuU8ir93H65CtK+P7qUx3Mr3CUlwqF/TqwxjUO9h7Yrv2JLunVoMT2pSspTplaN5RSpX+CuAg=="
 }
