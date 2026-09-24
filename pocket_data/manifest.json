@@ -1,16 +1,15 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "buildDate": "2026-09-24",
   "changelog": [
-    "授权剩余时间改为显示**真实到期时间**：之前它一直显示「剩余 23h 59m」并且每天从头循环，容易让人误以为只买到 1 天 —— 现在买了 30 天就显示「剩余 719h」，一眼看清还剩多久",
-    "续费后**不需要再做任何操作**：管理员为你续期后，最长 5 分钟内剩余时间会自动跳增，不用重新粘贴激活码（以前开着多个窗口时，每个窗口都要粘一遍）",
-    "续期不再影响机器席位与登录状态：延期时账号绑定保持不变"
+    "剩余时间**按天显示**：之前买了 30 天会写成「剩余 719h」，一眼看不出到底买了多久 —— 现在直接显示「剩余 30天 5h 12m」",
+    "剩余不足 1 天时自动切回「23h 59m 30s」的时分秒读法，最后一天的倒计时精度不变"
   ],
-  "fileSize": 618344,
-  "sha256": "9b6f25afe2b4f8e7592dd607af69f8447381c05e06745e999f1b049dc77a101c",
+  "fileSize": 619100,
+  "sha256": "8424ae0dd2ff307da3489df96ac0d4ce7287654fc56061a534a0c61e70f2c981",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "pECBAbpUdhCtw2BXXPEmWqUdetiMIs7VzQ1L7FsvmMtO4h8cTFRIS8ESUyYXfE8JIOOKqqfMSQRE8Iy0WwF/CA=="
+  "sig": "sflp1u/ecapZUq1UjdXDkjW/BmtxlcFRx/xuK7CV2/5xHYoYoqZopybEQmb+ueXFDbtbw7OYrgMWkNvm//nHCw=="
 }
