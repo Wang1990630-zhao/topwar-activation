@@ -1,15 +1,19 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.5",
-  "buildDate": "2026-09-24",
+  "version": "1.2.6",
+  "buildDate": "2026-09-25",
   "changelog": [
-    "剩余时间**按天显示**：之前买了 30 天会写成「剩余 719h」，一眼看不出到底买了多久 —— 现在直接显示「剩余 30天 5h 12m」",
-    "剩余不足 1 天时自动切回「23h 59m 30s」的时分秒读法，最后一天的倒计时精度不变"
+    "修复「网络波动被误判成授权失效」：以前只要连续 15 分钟连不上授权服务器（断网、切网络、服务器维护都算），程序就会**清掉本地授权**并弹窗要求重新激活，让人以为码作废了 —— 现在这种情况只会**暂停任务**并给出提示，网络恢复后自动续期，**授权状态不受影响，无需重新输码**",
+    "只有授权真的失效（被解绑、到期、超出窗口数）才会要求重新激活；提示文案也改清楚了，不再把网络问题说成「使用时间已截止」"
   ],
-  "fileSize": 619100,
-  "sha256": "8424ae0dd2ff307da3489df96ac0d4ce7287654fc56061a534a0c61e70f2c981",
+  "targets": [
+    "exe",
+    "apk"
+  ],
+  "fileSize": 621879,
+  "sha256": "8b0e979ffd8008bf32154495f057e4d97bd4662aab815ced2068d61f04edd7c8",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "sflp1u/ecapZUq1UjdXDkjW/BmtxlcFRx/xuK7CV2/5xHYoYoqZopybEQmb+ueXFDbtbw7OYrgMWkNvm//nHCw=="
+  "sig": "hcRAWwkFpOzGoueo7CcXj59fBwQh2FAjbWKKbf+J+B8kKNFeS8eqO7PhxKanP8e1aRPvV0SICoIiTiNJW0AoDg=="
 }
