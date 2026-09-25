@@ -1,19 +1,22 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "buildDate": "2026-09-25",
   "changelog": [
-    "找人标签「夺宝」可以用，不再是空壳：以前类型选到「夺宝」只弹一句「夺宝功能暂未开放」，现在会真正列出可夺宝目标，显示队长名、战力与兵力，点一下直接跳过去",
-    "「夺宝」与电脑版是同一份实现，两边搜出来的目标和执行结果一致"
+    "手机 APP 版改用手机专属操作方式（电脑版不变）：底部功能标签多了以后**左右滑动**查看，不再挤成好几行",
+    "手机 APP 版支持**全屏展开**面板；收起后彻底让出游戏画面，按手机**返回键**就在「任务面板 / 游戏」之间来回切换，不会再因为按返回而整页刷新、要求重新登录",
+    "功能两边完全一致，只是操作手感按设备来",
+    "修好：手机 APP 版刚进游戏时不再先弹一块面板挡住画面，进游戏画面就是干净的，按返回键才拉出面板",
+    "修好：手机 APP 版底部标签可以用手指直接左右拖动查看了（拖动时不会误切标签）"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 630428,
-  "sha256": "9ca2a1c7e660c065a0d82cfeee378686990714d43c7e4773dfe25910e1603ad2",
+  "fileSize": 641281,
+  "sha256": "2c1e029dcd4378f2c8d3fc0b2c495ab1d35e8cfca6276e8f1dd882ef5dde99f2",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "D7QKUDihYe+pa8mePDAlogFjku3LUkOKfH+n0W/iVvguKrbKtB0wU4n/CKKt7i6ZOXPhhTKzU/FcQR/WTSzoAw=="
+  "sig": "rfwZiVEJXUlVv6siEzCLm7M7F/Z3mTe1B6ehoBKaICSKZVXtVW92VuZa/mS7/wmx9YWTZSkHC+8K9OdNyLKpDg=="
 }
