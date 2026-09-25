@@ -1,19 +1,19 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "buildDate": "2026-09-25",
   "changelog": [
-    "修复「网络波动被误判成授权失效」：以前只要连续 15 分钟连不上授权服务器（断网、切网络、服务器维护都算），程序就会**清掉本地授权**并弹窗要求重新激活，让人以为码作废了 —— 现在这种情况只会**暂停任务**并给出提示，网络恢复后自动续期，**授权状态不受影响，无需重新输码**",
-    "只有授权真的失效（被解绑、到期、超出窗口数）才会要求重新激活；提示文案也改清楚了，不再把网络问题说成「使用时间已截止」"
+    "找人标签「夺宝」可以用，不再是空壳：以前类型选到「夺宝」只弹一句「夺宝功能暂未开放」，现在会真正列出可夺宝目标，显示队长名、战力与兵力，点一下直接跳过去",
+    "「夺宝」与电脑版是同一份实现，两边搜出来的目标和执行结果一致"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 621879,
-  "sha256": "8b0e979ffd8008bf32154495f057e4d97bd4662aab815ced2068d61f04edd7c8",
+  "fileSize": 630428,
+  "sha256": "9ca2a1c7e660c065a0d82cfeee378686990714d43c7e4773dfe25910e1603ad2",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "hcRAWwkFpOzGoueo7CcXj59fBwQh2FAjbWKKbf+J+B8kKNFeS8eqO7PhxKanP8e1aRPvV0SICoIiTiNJW0AoDg=="
+  "sig": "D7QKUDihYe+pa8mePDAlogFjku3LUkOKfH+n0W/iVvguKrbKtB0wU4n/CKKt7i6ZOXPhhTKzU/FcQR/WTSzoAw=="
 }
