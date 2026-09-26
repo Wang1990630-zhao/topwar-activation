@@ -2,14 +2,13 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.2.8",
-  "buildDate": "2026-09-25",
+  "version": "1.2.9",
+  "buildDate": "2026-09-26",
   "changelog": [
-    "手机 APP 版改用手机专属操作方式（电脑版不变）：底部功能标签多了以后**左右滑动**查看，不再挤成好几行",
-    "手机 APP 版支持**全屏展开**面板；收起后彻底让出游戏画面，按手机**返回键**就在「任务面板 / 游戏」之间来回切换，不会再因为按返回而整页刷新、要求重新登录",
-    "功能两边完全一致，只是操作手感按设备来",
-    "修好：手机 APP 版刚进游戏时不再先弹一块面板挡住画面，进游戏画面就是干净的，按返回键才拉出面板",
-    "修好：手机 APP 版底部标签可以用手指直接左右拖动查看了（拖动时不会误切标签）"
+    "一个激活码现在可以**电脑和手机同时用**了：以前在电脑上激活过，拿同一个码去手机 APP 版会提示「已绑定其他设备」；现在两边**各算一份额度**，同一个码电脑能激活、手机也能激活，**剩余时间两边完全一致**",
+    "已经在电脑上激活过的老用户**不需要换码**：手机装上新版 APP 后直接输入原来那个码就行",
+    "额度提示更准：满了会直说是**「电脑端」还是「手机端」**满了，不再笼统地说「已绑定 N 台设备」",
+    "电脑版（EXE）本次**没有任何变化**，不用更新也不用重新激活"
   ],
   "fileSize": 467980
 };
@@ -386,6 +385,44 @@ function normSlot(v) {
   const n = parseInt(s, 10);
   if (n <= 0 || n > SLOT_MAX) return SLOT_INVALID;    // 0 / 越界 ⇒ 可疑
   return n;
+}
+
+// ── 客户端形态（端维度）── ★ 2026-09-26 新增
+// 目的：让**一枚码可以同时在「电脑」和「手机」上激活**（两端各占各的席位额度）。
+//   ⇒ machines 的语义随之变为「**每个端各**最多 N 台」：
+//      machines=1 恰好 = 「1 台电脑 + 1 部手机」——这是产品定义，不是巧合。
+//
+// ⚠ 强度边界（必须如实说明，别当成"更强的绑定"）：
+//   端标识是**客户端自报**的（EXE 由 preload 提供、APK 由 polyfill 提供）。在「客户端零密钥」
+//   模型下服务端**无法强验证**它 —— 与现有的 `slot` 完全同级（slot 同样是自报）。
+//   后果：愿意改客户端内存变量的人可以把「一台电脑伪装成手机」，多占一份额度
+//   ⇒ machines=1 的实际机器上限 ≈ 2 台（与 `--machines 2` 相仿）。
+//   它挡的是「随手把码转给朋友」（对方要伪装得会开 CDP / 改包），挡不住有心人。
+//   真要加固只能给「端」引入**服务端可验证的凭据**，那要动「客户端零密钥」这个前提 ⇒ 未做。
+//
+// ⚠ 兜底必须归 'exe'，**不是拒绝**：老 EXE 的 preload 不提供该字段、老载荷也不上报。
+//   把「缺失」当异常拒绝 ⇒ 一上线就把**全部存量客户**打死。归 'exe' 后它们的席位判定
+//   与改造前**逐字一致**（改造前已绑的席位没有 plat 字段，同样按 exe 算，见 seatPlat）。
+const PLAT_DEFAULT = 'exe';
+const PLAT_APK = 'apk';
+
+/**
+ * 归一化客户端上报的端标识。只认 'apk'，其余（缺失 / 空串 / 大小写混乱 / 未知值）
+ * **一律 'exe'**。刻意不做「非法即拒绝」：这不是权限维度（两端额度相同），
+ * 拒绝对诚实客户零收益，却会把不上报的老客户端全部挡在门外。
+ */
+function normPlat(x) {
+  return String(x == null ? '' : x).trim().toLowerCase() === PLAT_APK ? PLAT_APK : PLAT_DEFAULT;
+}
+
+/**
+ * 一个席位属于哪个端。**旧席位没有 plat 字段 ⇒ 一律算 'exe'**。
+ * 这是向后兼容的关键：改造前已绑的机器全部自然落在电脑档，
+ * 不会因本次改动被踢掉，也不会重复占额。
+ */
+function seatPlat(s) {
+  return (s && typeof s.plat === 'string' && s.plat.trim().toLowerCase() === PLAT_APK)
+    ? PLAT_APK : PLAT_DEFAULT;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -832,20 +869,27 @@ app.get(['/', '/health'], (req, res) => {
     slotMax: SLOT_MAX,
     // 「有限额却未上报槽位」是否收紧（2026-09-24 安全加固）。远程确认用，不必翻日志。
     slotStrict: SLOT_STRICT ? 'on' : 'off',
+    // ★ 端维度席位（2026-09-26 新增，远程确认这个改造到底部署了没有）：
+    //   'mid+plat' = 席位按「机器 + 端」分组，machines 的语义 = **每个端各**最多 N 台
+    //   ⇒ machines=1 即「1 台电脑 + 1 部手机」。**字段缺失 = 改造前的旧代码**（只按 mid 算）。
+    seatDim: 'mid+plat',
   });
 });
 
 // ═══════════════════════════════════════════════════════════
 // POST /verify — 激活码校验 + 签发授权 token（★ v5：机器席位制）
 //
-// 入参：{ mid: string, code: string, slot?: number, uid?: string }
-//       mid = 32 位 hex 机器指纹（**必填**）；uid 降级为可选审计字段
-// 出参：{ ok:true, token, tokenExp, hardExp, expireUtc, mid, maxSlots, machineCount }
+// 入参：{ mid: string, code: string, slot?: number, uid?: string, plat?: 'exe'|'apk' }
+//       mid  = 32 位 hex 机器指纹（**必填**）
+//       uid  = 可选审计字段（写进席位表 uidAlias，**不参与判定**）
+//       plat = 端标识（2026-09-26 新增）：席位按端分组 ⇒ 一枚码可「电脑 + 手机」各占一席；
+//              缺失 / 异常一律按 'exe'（老客户端不上报，行为与改造前逐字一致）
+// 出参：{ ok:true, token, tokenExp, hardExp, expireUtc, mid, plat, maxSlots, machineCount }
 //      或 { ok:false, error, expired?, revoked?, machineLimit?, slotLimit? }
 //
 // 判定顺序（顺序即安全）：
 //   密钥就绪 → 限流 → 字段校验 → 解码 → 验签 → 码黑名单 → mid 黑名单 → 过期
-//     → 窗口额度（slots）→ 机器席位（machines）→ 签发 token
+//     → 窗口额度（slots）→ 机器席位（machines，**按 plat 分组**）→ 签发 token
 //
 // ⚠ 顺序不可换：窗口额度（6a）必须在机器席位（6b）**之前**，
 //   否则超窗口额度被拒的那次会白吃一个机器席位（v5 §7 S8 注）。
@@ -868,6 +912,9 @@ app.post('/verify', async (req, res) => {
     // v5：主维度是机器指纹 mid（必填）；uid 降级为可选审计字段（写进席位表 uidAlias）
     const mid = normMid(body.mid);
     const uid = normUid(body.uid);
+    // 端标识（'exe' | 'apk'）：席位**按端分组**计名额 ⇒ 一枚码可「电脑 + 手机」各占一席。
+    // 缺失 / 异常一律 'exe' ⇒ 老载荷（不上报该字段）的行为与改造前逐字一致。
+    const plat = normPlat(body.plat);
     const code = String(body.code || '').trim();
     // 客户端实例的槽位号：0=未上报、1..SLOT_MAX=合法、SLOT_INVALID=非法（见 normSlot）
     const slot = normSlot(body.slot);
@@ -984,6 +1031,9 @@ app.post('/verify', async (req, res) => {
     // machines=1 时自然退化成「首次激活绑机器」—— 不需要额外代码。
     const machines = Number(payload.machines) || 0;
     let machineCount = 0;
+    // 响应里回报的端 —— **不一定等于请求里的 plat**：换端请求可能被忽略（见下方分支）。
+    // 单独用一个变量，是因为「客户端请求的端」与「本机实际所属的端」是两件事。
+    let respPlat = plat;
     if (payload.jti) {
       const g = await stateGetSeats(payload.jti);
       if (!g.ok) {
@@ -994,41 +1044,83 @@ app.post('/verify', async (req, res) => {
           ' mid=' + mid.slice(0, 8));
       } else {
         const seats = g.seats;
-        const active = activeSeats(seats);
-        // hit 含**已撤销**的席位：解绑过的机器再激活时要能认出它（复用原槽位、复位 revoked）
+        // ★ 2026-09-26 端维度：名额**按端分组**算 —— machines = 「每个端各最多 N 台」。
+        //   电脑的席位不占手机的额度，反之亦然 ⇒ machines=1 即「1 台电脑 + 1 部手机」。
+        //   必须用 seatPlat() 而不是裸 s.plat：改造前写入的老席位没有该字段，要按 'exe' 计
+        //   （否则老客户的席位会被当成"不存在"，已绑机器被误判成新机器去抢名额）。
+        const samePlat = activeSeats(seats).filter((s) => seatPlat(s) === plat);
+        // hit 含**已撤销**的席位：解绑过的机器再激活时要能认出它（复用原席位、复位 revoked）
         const hit = seats.filter((s) => s.mid === mid)[0];
-        if (hit && !hit.revoked) {
+        const hitActive = !!(hit && !hit.revoked);
+        // 本机**已经在目标端占着席** ⇒ 老机器（重装系统 / 清缓存 / 重复点激活），
+        // 续用原席位、**不占新名额**。这一条就是「重装不吃自己席位」的保证。
+        const alreadyHere = hitActive && seatPlat(hit) === plat;
+        if (alreadyHere) {
+          respPlat = seatPlat(hit);
+          hit.lastSeen = now;
+          hit.lastIp = ip;
+          if (uid) hit.uidAlias = uid;
+        } else if (hitActive) {
+          // ── 本机已在【另一个端】占着席 ──
+          // 正常客户不会发生（plat 由客户端壳硬编码）。它真实的用途是**旧席位自动归位**：
+          // 改造前激活的席位没有 plat 字段（一律按 exe 计），客户装上带 plat 的新壳之后，
+          // 手机端席位会自动从 exe 档挪进 apk 档、电脑端名额随之释放 —— 零人工干预。
+          //
+          // ⚠ 归位**必须查目标端额度**，而名额已满时**不换端、但仍放行**（不是拒绝）：
+          //   · 不查额度 ⇒ 一台机器只要换个端上报，就能把原端名额"腾"出来，
+          //     总上限被放大（machines=1 时实测能从 2 台涨到 3 台）；
+          //   · 改成拒绝 ⇒ 一台**已付费授权**的机器会因为一次换端请求被锁在门外，
+          //     而它的端本来就由壳硬编码、根本不该变 —— 拿客服事故去换一个不存在的场景。
+          //   两种处置都**不增加任何端的席位数** ⇒ 不变量恒成立：
+          //   ★ 每个端的**有效席位数 ≤ machines** ⇒ 总机器数 ≤ machines × 端数。
+          const fromPlat = seatPlat(hit);
+          if (machines === 0 || samePlat.length < machines) {
+            hit.plat = plat;
+            console.log('[verify] ↔️ 席位换端 mid=' + mid.slice(0, 8) + ' ' +
+              fromPlat + '→' + plat + ' jti=' + payload.jti);
+          } else {
+            console.log('[verify] ⓘ 换端被忽略：' + plat + ' 端名额已满 ' +
+              samePlat.length + '/' + machines + '，保持 ' + fromPlat +
+              ' mid=' + mid.slice(0, 8) + ' jti=' + payload.jti);
+          }
+          respPlat = seatPlat(hit);
           hit.lastSeen = now;
           hit.lastIp = ip;
           if (uid) hit.uidAlias = uid;
         } else {
-          // 名额只按「未撤销」的席位算 —— 解绑释放的席位必须真的能再被占用
-          if (machines > 0 && active.length >= machines) {
+          // ── 本机不在有效席位里：全新机器，或解绑后重来 ⇒ 必须占一个目标端名额 ──
+          if (machines > 0 && samePlat.length >= machines) {
             console.log('[verify] ⛔ 拒绝：机器席位已满 mid=' + mid.slice(0, 8) +
-              ' jti=' + payload.jti + ' seats=' + active.length + '/' + machines + ' ip=' + ip);
+              ' plat=' + plat + ' jti=' + payload.jti +
+              ' 本端席位=' + samePlat.length + '/' + machines + ' ip=' + ip);
             return res.json({
               ok: false, machineLimit: true,
-              machineCount: active.length, maxMachines: machines,
-              error: '此激活码已绑定 ' + machines + ' 台设备，本机不在授权范围内。如需换机，请联系管理员解绑。',
+              machineCount: samePlat.length, maxMachines: machines,
+              error: '此激活码在' + (plat === PLAT_APK ? '手机端' : '电脑端') + '已绑定 ' +
+                machines + ' 台设备，本机不在授权范围内。如需换机，请联系管理员解绑。',
             });
           }
           if (hit) {
-            // 解绑后又被重新激活：复位该席位（firstSeen 重新计时，留痕 revokedAt 便于对账）
+            // 解绑后又被重新激活：复位该席位（firstSeen 重新计时，留痕便于对账）
             hit.revoked = false;
+            hit.plat = plat;
             hit.firstSeen = now;
             hit.lastSeen = now;
             hit.lastIp = ip;
             hit.uidAlias = uid || null;
             console.log('[verify] ♻️ 复用已解绑的席位（重新激活）mid=' + mid.slice(0, 8) +
-              ' jti=' + payload.jti);
+              ' plat=' + plat + ' jti=' + payload.jti);
           } else {
-            seats.push({ mid: mid, firstSeen: now, lastSeen: now, lastIp: ip, uidAlias: uid || null });
-            console.log('[verify] 新占机器席位 ' + (active.length + 1) + '/' + (machines || '不限') +
-              ' jti=' + payload.jti + ' mid=' + mid.slice(0, 8));
+            seats.push({ mid: mid, plat: plat, firstSeen: now, lastSeen: now, lastIp: ip, uidAlias: uid || null });
+            console.log('[verify] 新占机器席位 ' + (samePlat.length + 1) + '/' + (machines || '不限') +
+              ' plat=' + plat + ' jti=' + payload.jti + ' mid=' + mid.slice(0, 8));
           }
+          respPlat = plat;
         }
         await stateSet(payload.jti, seats);
-        machineCount = activeSeats(seats).length;
+        // 对外计数 = **本机实际所属端**的席位（换端被忽略时仍是原端）。
+        // 客户端拿它显示「第 N 台」；若给全局数，手机端会看到「2/1」这种自相矛盾的提示。
+        machineCount = activeSeats(seats).filter((s) => seatPlat(s) === respPlat).length;
       }
     }
 
@@ -1051,14 +1143,17 @@ app.post('/verify', async (req, res) => {
     // 「哪个码、哪台机器、什么时候、从哪个 IP 激活的」。Render 日志可检索，
     // 所以即使没有持久存储，事后也查得到。uid 只作审计别名，**不参与判定**。
     console.log('[verify] ok mid=' + mid.slice(0, 8) + ' uid=' + (uid || '-') +
-      ' jti=' + (payload.jti || '-') + ' ip=' + ip +
-      ' 席位=' + machineCount + '/' + (machines || '不限') +
+      ' plat=' + plat + ' jti=' + (payload.jti || '-') + ' ip=' + ip +
+      ' 本端席位=' + machineCount + '/' + (machines || '不限') +
       ' 到期=' + new Date(hardExp).toISOString());
 
     return res.json({
       ok: true,
       mid: mid,
       uid: uid || null,
+      // 端标识 —— **本机实际所属的端**（服务端归一化后的 'exe' | 'apk'）。
+      // ⚠ 与请求里的 plat 可能不同：换端请求在目标端名额已满时会被忽略（见席位分支）。
+      plat: respPlat,
       token: token,
       tokenExp: tokenExp,
       hardExp: hardExp,
@@ -1519,6 +1614,9 @@ function fmtSeat(s) {
   return {
     mid: s.mid,
     mid8: String(s.mid).slice(0, 8),
+    // 端标识（2026-09-26）：换机排障时要能一眼看出「这台是电脑还是手机」——
+    // 否则客户说"我电脑激活不了"时，你看到的只是两串 hex，分不清哪个该解绑。
+    plat: seatPlat(s),
     revoked: !!s.revoked,
     firstSeen: s.firstSeen ? new Date(s.firstSeen).toISOString() : null,
     lastSeen: s.lastSeen ? new Date(s.lastSeen).toISOString() : null,

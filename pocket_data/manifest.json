@@ -1,22 +1,21 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.2.8",
-  "buildDate": "2026-09-25",
+  "version": "1.2.9",
+  "buildDate": "2026-09-26",
   "changelog": [
-    "手机 APP 版改用手机专属操作方式（电脑版不变）：底部功能标签多了以后**左右滑动**查看，不再挤成好几行",
-    "手机 APP 版支持**全屏展开**面板；收起后彻底让出游戏画面，按手机**返回键**就在「任务面板 / 游戏」之间来回切换，不会再因为按返回而整页刷新、要求重新登录",
-    "功能两边完全一致，只是操作手感按设备来",
-    "修好：手机 APP 版刚进游戏时不再先弹一块面板挡住画面，进游戏画面就是干净的，按返回键才拉出面板",
-    "修好：手机 APP 版底部标签可以用手指直接左右拖动查看了（拖动时不会误切标签）"
+    "一个激活码现在可以**电脑和手机同时用**了：以前在电脑上激活过，拿同一个码去手机 APP 版会提示「已绑定其他设备」；现在两边**各算一份额度**，同一个码电脑能激活、手机也能激活，**剩余时间两边完全一致**",
+    "已经在电脑上激活过的老用户**不需要换码**：手机装上新版 APP 后直接输入原来那个码就行",
+    "额度提示更准：满了会直说是**「电脑端」还是「手机端」**满了，不再笼统地说「已绑定 N 台设备」",
+    "电脑版（EXE）本次**没有任何变化**，不用更新也不用重新激活"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 641281,
-  "sha256": "2c1e029dcd4378f2c8d3fc0b2c495ab1d35e8cfca6276e8f1dd882ef5dde99f2",
+  "fileSize": 642566,
+  "sha256": "54a0691ed04b26dcbd5fdf820180b72e5cc07d00e34f7d557967e6f7ead61098",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "rfwZiVEJXUlVv6siEzCLm7M7F/Z3mTe1B6ehoBKaICSKZVXtVW92VuZa/mS7/wmx9YWTZSkHC+8K9OdNyLKpDg=="
+  "sig": "gq+KcevuD8BNsMQM+/LkpxEN6JgDdpGp4qOdOfxcWXhnlQwq7Pmxf+2okOw1Xa8LpXghVqT0ds9EeRSdp7KwBw=="
 }
