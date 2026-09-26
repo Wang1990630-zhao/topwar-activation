@@ -1365,6 +1365,21 @@ app.post('/renew', async (req, res) => {
             } else if (!dup.name && rec.name) {
               dup.name = rec.name;
             }
+            // ★ 再按 **uid** 补齐一遍（2026-09-26，德哥要「每条 token 都带角色名」）：
+            //   本改造之前存下的记录压根没有 name 字段，而客户端只在**凭据变化**时才上报 ——
+            //   同一个号的旧 token 可能永远不会再被报一次，光靠 token 匹配补不回来。
+            //   uid 就是游戏账号标识 ⇒ 同 uid 角色名必然相同，可以一次性补齐。
+            //   只填空、不覆盖：用户在前端手改过名字的那条要保住。
+            if (rec.name && rec.uid) {
+              hist.forEach(function (h) {
+                if (h && !h.name && String(h.uid || '') === String(rec.uid)) h.name = rec.name;
+              });
+              Object.keys(data).forEach(function (k) {
+                if (!/^\d+$/.test(k)) return;
+                const s = data[k];
+                if (s && !s.name && String(s.uid || '') === String(rec.uid)) s.name = rec.name;
+              });
+            }
             data[LG_HIST_KEY] = hist;
             await lgSet(claims.jti, data);
           }
