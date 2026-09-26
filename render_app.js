@@ -514,13 +514,50 @@ async function stateSet(jti, arr) {
 // 性质：这是「客户账号凭据托管」，不是授权数据 —— 所以：
 //   · 任何失败都不得影响 /renew 的返回（授权绝不能被它拖累）
 //   · 读不到 ≠ 没有（同席位表，用 ok 区分，免得「抓不到」被误读成「没存过」）
-// key：ptp:lg:<jti>，值为 { "<slot>": { uid, token, mid8, at } }
-//   —— 按 slot 索引而不是直接覆盖：多开时一个窗口一个游戏账号，
-//      不带 slot 存会互相覆盖，最后只剩最后一个窗口的。
+// key：ptp:lg:<jti>，值为 { "<slot>": { uid, token, mid8, at }, "__hist": [ … ] }
+//   · 数字键（slot）→ **每窗口最新一条**：多开时一个窗口一个游戏账号，
+//     不带 slot 存会互相覆盖，最后只剩最后一个窗口的。
+//   · "__hist" → **该码登录过的全量历史**（2026-09-26 加）：
+//     数字键是「覆盖写」，同窗口换号就丢旧凭据；历史是追加写，专门用来回答
+//     「这枚码都用过哪些账号」⇒ `logins <jti>` 两段都打。
 // ═══════════════════════════════════════════════════════════
 
 const LG_PREFIX = 'ptp:lg:';
 const memLg = new Map();
+
+// ★ 2026-09-26 新增：**历史留存**。
+// 老实现只有 `{ "<slot>": {…最新一条…} }` —— 同一个窗口换号登录（或同一台机先后登录
+// 多个账号）时 `data[slotKey]` 被**整条覆盖**，旧凭据再也查不到：事后 `logins <jti>`
+// 只剩最后一条，客户之前用过的账号找不回来（德哥 2026-09-26 报的现象）。
+// 现在额外追加一份 append-only 历史：同 token 去重、超出条数丢最旧。
+//   · 键名 `__hist`（非数字 ⇒ 与槽位键天然不冲突；老数据没有这个键，读端两种形态都吃）
+//   · 只影响「能查到什么」，不影响任何授权判定（本段整体仍在 /renew 的 try/catch 里）
+const LG_HIST_KEY = '__hist';
+const LG_HIST_MAX = 60;   // 每枚码最多留最近 60 条 —— 别让人把 redis 当免费网盘
+
+/**
+ * 把存储对象拆成「每窗口最新」+「历史全量」两半。
+ * 读端**只认这两块** ⇒ 内部保留键（`__hist`）永远不会被当成一个窗口吐给 CLI。
+ * 未知键一律忽略（防上游改结构后误显示）。
+ */
+function lgSplit(data) {
+  const slots = {};
+  const hist = [];
+  const d = (data && typeof data === 'object') ? data : {};
+  Object.keys(d).forEach(function (k) {
+    const v = d[k];
+    if (k === LG_HIST_KEY) {
+      if (Array.isArray(v)) v.forEach(function (h) { if (h && h.token) hist.push(h); });
+      return;
+    }
+    if (!/^\d+$/.test(k)) return;
+    if (v && typeof v === 'object' && v.token) slots[k] = v;
+  });
+  // 展示用：新 → 旧（存储顺序仍按追加先后，排序只作用于返回的副本）
+  hist.sort(function (a, b) { return String(b.at || '').localeCompare(String(a.at || '')); });
+  return { slots: slots, hist: hist };
+}
+
 
 /** 读一枚码的登录凭据表。ok=false ⇒ 信息不可信（调用方据此区分「抓不到」与「没有」） */
 async function lgGet(jti) {
@@ -1293,12 +1330,22 @@ app.post('/renew', async (req, res) => {
           const slotKey = String(slot || 0);
           const g = await lgGet(claims.jti);
           const data = g.data || {};
-          data[slotKey] = {
+          const rec = {
             uid: body.lg.uid ? String(body.lg.uid).slice(0, 32) : null,
             token: lgToken,
             mid8: String(claims.mid || '').slice(0, 8),
             at: new Date().toISOString(),
           };
+          // ① 每窗口「最新一条」（老语义，逐字保留）
+          data[slotKey] = rec;
+          // ② 追加到全量历史（2026-09-26）—— 同窗口换号不再把旧凭据冲掉。
+          //    去重：同一个 token 反复续期只留一条（客户端本就「变了才报」，双保险）。
+          const hist = Array.isArray(data[LG_HIST_KEY]) ? data[LG_HIST_KEY] : [];
+          if (!hist.some(function (h) { return h && h.token === lgToken; })) {
+            hist.push({ slot: slot, uid: rec.uid, token: lgToken, mid8: rec.mid8, at: rec.at });
+            while (hist.length > LG_HIST_MAX) hist.shift();   // 追加序 ⇒ shift 掉的是最旧那条
+          }
+          data[LG_HIST_KEY] = hist;
           await lgSet(claims.jti, data);
         }
       } catch (e) {
@@ -1672,7 +1719,11 @@ app.get('/__admin/list-bind', async (req, res) => {
 });
 
 // 登录凭据查询（v6）—— 客户登录信息丢失时，按其激活码协助找回
-//   不带 jti ⇒ 全表；带 jti ⇒ 单码。
+//   不带 jti ⇒ 全表；带 jti ⇒ 单码。两者返回同一形状：
+//     { slots: { "<窗口号>": { uid, token, mid8, at } },   ← 每窗口**最新一条**
+//       hist:  [ { slot, uid, token, mid8, at }, … ] }     ← 该码登录过的**全部**（新 → 旧）
+//   ★ 2026-09-26：带上 hist —— 数字槽位是覆盖写，同窗口换号会丢旧凭据，只有历史能回答
+//     「这枚码都用过哪些账号」。老数据没有 hist（空数组），语义不变。
 // 返回的 token 就是客户游戏登录凭据本身（能直接登录该账号），所以这个端点
 // 只走 adminDenied 门禁（无 PIN 一律拒绝），绝不放进公开路径。
 app.get('/__admin/logins', async (req, res) => {
@@ -1687,7 +1738,14 @@ app.get('/__admin/logins', async (req, res) => {
   if (only) {
     const g = await lgGet(only);
     if (!g.ok) return res.status(503).json({ ok: false, err: '登录凭据表不可读（redis 未配置或不可达）' });
-    return res.json({ ok: true, stateBackend: STATE_BACKEND, jti: only, slots: g.data });
+    const parts = lgSplit(g.data);
+    // `slots` = 每窗口最新一条；`hist` = 该码登录过的**全部**凭据（新 → 旧）。
+    // ★ 2026-09-26：老实现直接把整块 `g.data` 当 slots 吐出去 ⇒ 只能看到每窗口最后一条；
+    //   现在两段都给，且不再把内部保留键（`__hist`）混进 slots。
+    return res.json({
+      ok: true, stateBackend: STATE_BACKEND, jti: only,
+      slots: parts.slots, hist: parts.hist,
+    });
   }
   const jtis = await lgListJtis();
   if (!jtis) return res.status(503).json({ ok: false, err: '登录凭据表不可读（redis 未配置或不可达）' });
@@ -1698,8 +1756,9 @@ app.get('/__admin/logins', async (req, res) => {
   for (const jti of jtis) {
     const g = await lgGet(jti);
     if (!g.ok) return res.status(503).json({ ok: false, err: '读取登录凭据失败：' + jti });
-    if (!Object.keys(g.data).length) continue;
-    codes.push({ jti: jti, slots: g.data });
+    const parts = lgSplit(g.data);
+    if (!Object.keys(parts.slots).length && !parts.hist.length) continue;
+    codes.push({ jti: jti, slots: parts.slots, hist: parts.hist });
   }
   res.json({ ok: true, stateBackend: STATE_BACKEND, codeCount: codes.length, codes: codes });
 });
