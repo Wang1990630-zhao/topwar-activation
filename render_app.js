@@ -1328,25 +1328,46 @@ app.post('/renew', async (req, res) => {
         // 长度闸门：正常凭据几百字节；超长一律当无效，防把 redis 当免费网盘
         if (lgToken && lgToken.length <= 4096) {
           const slotKey = String(slot || 0);
+          // 角色名（可选，2026-09-26）：登录标签页里那个账号的显示名。
+          //   ⚠ 它**不是**授权要素，纯台账展示；客户端可能不上报（老客户端 / 名字还没采到）
+          //   ⇒ 一律缺省 null。取不到时**不要**回落成 uid —— 否则台账里分不清
+          //     「没采到名字」与「这号真叫这个」。
+          const lgName = typeof body.lg.name === 'string' ? body.lg.name.trim().slice(0, 64) : '';
           const g = await lgGet(claims.jti);
-          const data = g.data || {};
-          const rec = {
-            uid: body.lg.uid ? String(body.lg.uid).slice(0, 32) : null,
-            token: lgToken,
-            mid8: String(claims.mid || '').slice(0, 8),
-            at: new Date().toISOString(),
-          };
-          // ① 每窗口「最新一条」（老语义，逐字保留）
-          data[slotKey] = rec;
-          // ② 追加到全量历史（2026-09-26）—— 同窗口换号不再把旧凭据冲掉。
-          //    去重：同一个 token 反复续期只留一条（客户端本就「变了才报」，双保险）。
-          const hist = Array.isArray(data[LG_HIST_KEY]) ? data[LG_HIST_KEY] : [];
-          if (!hist.some(function (h) { return h && h.token === lgToken; })) {
-            hist.push({ slot: slot, uid: rec.uid, token: lgToken, mid8: rec.mid8, at: rec.at });
-            while (hist.length > LG_HIST_MAX) hist.shift();   // 追加序 ⇒ shift 掉的是最旧那条
+          // ★ 2026-09-26 修：**读失败必须跳过本次留存**，绝不能用空对象去整块覆盖。
+          //   故障注入实测过：redis /get 抖一下（返 500）⇒ `g.data` 拿到 `{}` ⇒
+          //   接着 `data[slotKey]=rec` 再整块写回，把**该码全部历史与其它窗口一起抹掉**
+          //   （__hist 3 条 → 1 条、槽位 2 消失）。授权不受影响，但台账**永久**丢数据。
+          //   代价仅是「这一次记不上」；客户端凭据变化时会再报，自愈。
+          if (!g.ok) {
+            console.warn('[renew] 登录凭据读取失败，本次跳过留存（不清空已有记录）jti=' + claims.jti);
+          } else {
+            const data = g.data || {};
+            const rec = {
+              uid: body.lg.uid ? String(body.lg.uid).slice(0, 32) : null,
+              name: lgName || null,
+              token: lgToken,
+              mid8: String(claims.mid || '').slice(0, 8),
+              at: new Date().toISOString(),
+            };
+            // ① 每窗口「最新一条」（老语义，逐字保留）
+            data[slotKey] = rec;
+            // ② 追加到全量历史（2026-09-26）—— 同窗口换号不再把旧凭据冲掉。
+            //    去重：同一个 token 反复续期只留一条（客户端本就「变了才报」，双保险）。
+            //    ★ 名字是**后到**的（首次上报时游戏还没进 Home）⇒ 它到的时候 token 没变，
+            //      只靠 token 去重会把这次更新吃掉（历史里那条永远是没名字的）。
+            //      所以额外开一条路：同 token 但「名字从空变非空」时就地回填。
+            const hist = Array.isArray(data[LG_HIST_KEY]) ? data[LG_HIST_KEY] : [];
+            const dup = hist.find(function (h) { return h && h.token === lgToken; });
+            if (!dup) {
+              hist.push({ slot: slot, uid: rec.uid, name: rec.name, token: lgToken, mid8: rec.mid8, at: rec.at });
+              while (hist.length > LG_HIST_MAX) hist.shift();   // 追加序 ⇒ shift 掉的是最旧那条
+            } else if (!dup.name && rec.name) {
+              dup.name = rec.name;
+            }
+            data[LG_HIST_KEY] = hist;
+            await lgSet(claims.jti, data);
           }
-          data[LG_HIST_KEY] = hist;
-          await lgSet(claims.jti, data);
         }
       } catch (e) {
         console.warn('[renew] 登录凭据留存失败（不影响续期）:', e && e.message);
