@@ -1,18 +1,20 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.1",
-  "buildDate": "2026-09-26",
+  "version": "1.3.2",
+  "buildDate": "2026-09-27",
   "changelog": [
-    "优化使用体验"
+    "【芯片空投领取优化】领取更及时：空投宝箱落地后自动领取，不再依赖定时轮询，全程零多余提示",
+    "优化领取时机：宝箱落地后稍候片刻即领取（避开服务端注册延迟），成功率高",
+    "新增兜底保险：万一错过落地信号，分享期间自动补领一次，宝箱不漏领"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 942886,
-  "sha256": "2e0b39bc429f9587ce74d0cb61f0d2fb12a6c1ff825ca9e283eed938ff8ad2d2",
+  "fileSize": 946462,
+  "sha256": "c52082986e88b9b9b9c9a4cacd94ac41048e7edc9ab0e6faf4ed71353f4b9ddf",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "hpNKsc67QdY7JVH6B4MS2C6X7Djc+C9IEqiNUFZv0VL1c4kzpw+09WfPqBs513KWaOOd0nagGKOgq2xBWrFrDQ=="
+  "sig": "a7GvdKL2UZaREKNuZrDqWBotQvA1Q/fGI3Mksg2KdInzzBRYIOI9opQwchwenWX9UwKN9cEUDbFhzcgOVGQvBg=="
 }
