@@ -1941,11 +1941,25 @@ const PURGE_MAX_KEYS = 2000;   // 单请求上限：防误触把 upstash 命令�
 const PURGE_BATCH = 40;        // 单次 DEL 的 key 数（Upstash REST 走 URL，key 一多会被拒）
 
 /**
- * 列出某 scope 的全部 key。
+ * 列出某 scope 的全部 key —— **若给了 jti，就只扫这一枚码的 key**（2026-10-01 加）。
+ *
+ * ⚠ 为什么必须支持 jti：没有它就没有「只清某一枚码的历史」这个动作 ——
+ *   purge 只能按 scope 全局清，而事实上运维天天要的是「这一枚码重来一次」。
+ *   加 jti 后语义**收窄但不变**：仍然区分「扫不到(null)」与「扫到 0 个([])」。
+ *
  * **失败返回 null** —— 调用方必须区分「扫不到」与「扫到 0 个」：
  * 把扫不到当没有，运维就会以为清干净了（本系统反复强调的那个坑）。
  */
-async function purgeListKeys(scope) {
+async function purgeListKeys(scope, jti) {
+  // ★ jti 模式：key 形态是固定的 `前缀 + jti`，**根本不需要扫**（也不需要 keys 权限）。
+  //   这样即使 upstash 的 /keys/* 被限了，单枚码清理照样能跑。
+  if (jti) {
+    if (STATE_BACKEND !== 'redis') {
+      const map = scope === 'act' ? memStore : (scope === 'lg' ? memLg : memExt);
+      return map.has(jti) ? [jti] : [];       // memory 后端存的是裸 jti
+    }
+    return [PURGE_PREFIXES[scope] + jti];     // redis 存的是带前缀的完整 key
+  }
   if (STATE_BACKEND !== 'redis') {
     // memory 后端的三个 Map 存的都是**裸 jti**（无前缀），与 redis 的 key 形态不同。
     // 这里统一返回「Map 的原始 key」，由 purgeDropKeys 决定是删 Map 条目还是 DEL 完整 key。
@@ -1967,11 +1981,11 @@ async function purgeListKeys(scope) {
 }
 
 /** 删除一批 key（入参即 purgeListKeys 的返回值形态）。返回删掉的条数；**-1 = 出错** */
-async function purgeDropKeys(scope, keys) {
+async function purgeDropKeys(scope, keys, jti) {
   if (!keys.length) return 0;
   if (STATE_BACKEND !== 'redis') {
     const map = scope === 'act' ? memStore : (scope === 'lg' ? memLg : memExt);
-    keys.forEach((k) => map.delete(k));
+    keys.forEach((k) => map.delete(jti || k));
     return keys.length;
   }
   try {
@@ -1990,12 +2004,18 @@ async function purgeDropKeys(scope, keys) {
   }
 }
 
+/** jti 形态校验：一律 16 位小写 hex（= 激活码内的 jti，也是 redis key 的尾段）。 */
+function isJti(v) {
+  return typeof v === 'string' && /^[0-9a-f]{16}$/.test(v);
+}
+
 app.get('/__admin/purge', (req, res) => {
   // GET 只是**部署探测口**：无 PIN 返回 401 = 新代码已在跑；404 = 还没部署。
   if (adminDenied(req, res)) return;
   res.json({
     ok: true,
-    usage: 'POST /__admin/purge { scopes:["act"|"lg"|"ext"], force?, acceptActive? }',
+    usage: 'POST /__admin/purge { scopes:["act"|"lg"|"ext"], jti?, force?, acceptActive? }' +
+      ' —— 给 jti 则只清该码（16 位小写 hex）；不给则按 scope 清全部',
     scopes: Object.keys(PURGE_PREFIXES),
     stateBackend: STATE_BACKEND,
   });
@@ -2034,11 +2054,30 @@ app.post('/__admin/purge', async (req, res) => {
   const acceptActive = on(body.acceptActive);
   const ip = clientIp(req);
 
+  // ★ 2026-10-01 加：可选 jti —— 只清**这一枚码**的历史（不传则维持原语义：按 scope 全局清）。
+  //   校验从严：必须 16 位小写 hex，防止把 `*` / 空格 / 路径符塞进 key 拼接。
+  //   ⚠ 不做 toLowerCase「容错」：jti 的权威写法就是小写（keygen 生成、redis key 尾部、
+  //     所有只读命令的回显都是小写）。这里如果悄悄收下大写，运维就会以为大写可用，
+  //     而 CLI 侧是明确拒绝大写的 ⇒ 两边口径必须**一致地严**，不能一个放一个拦。
+  let jti = '';
+  if (body.jti != null && String(body.jti).trim() !== '') {
+    const raw = String(body.jti).trim();
+    if (!isJti(raw)) {
+      return res.status(400).json({
+        ok: false,
+        err: 'jti 格式非法："' + raw + '"；必须是 16 位十六进制（小写），例如 1ff042f084442d2c' +
+          (/^[0-9a-f]{16}$/i.test(raw) ? '（你给的是大写 —— 请改成小写）' : ''),
+      });
+    }
+    jti = raw;
+  }
+  const scopeDesc = jti ? '仅 jti ' + jti : '全部 jti';
+
   // ── 第一步：把事实拿全（扫三类 key）──
   const detail = {};
   let totalKeys = 0;
   for (const s of scopes) {
-    const keys = await purgeListKeys(s);
+    const keys = await purgeListKeys(s, jti || undefined);
     if (keys === null) {
       return res.status(503).json({
         ok: false, err: '扫描失败：' + s + '（redis 未配置或不可达）—— 不继续，避免把「扫不到」当「已清空」',
@@ -2058,10 +2097,11 @@ app.post('/__admin/purge', async (req, res) => {
   // 只在要动 act 时才算（lg/ext 不影响授权执法）。判据用 activeSeats 而不是「是否在保」：
   // 服务端根本不存码内 exp（席位对象只有 mid / 时间戳 / revoked），而「有未撤销席位」
   // 恰恰是更保守、更直白的信号 —— 它意味着「有机器正拿这枚码在跑」。
+  // ★ jti 模式下只查这一枚码的占用（其余码与本次清理无关，不该拦）。
   let activeSeatCount = 0;
   let activeCodes = 0;
   if (scopes.indexOf('act') >= 0) {
-    const actKeys = await purgeListKeys('act');
+    const actKeys = jti ? ['ptp:act:' + jti] : await purgeListKeys('act');
     if (actKeys === null) {
       return res.status(503).json({ ok: false, err: '读取席位列表失败（redis 不可达）' });
     }
@@ -2078,7 +2118,7 @@ app.post('/__admin/purge', async (req, res) => {
   }
 
   const base = {
-    scopes: detail, totalKeys: totalKeys,
+    scopes: detail, totalKeys: totalKeys, jti: jti || null, scopeDesc: scopeDesc,
     activeSeats: activeSeatCount, activeCodes: activeCodes,
     stateBackend: STATE_BACKEND,
   };
@@ -2088,7 +2128,7 @@ app.post('/__admin/purge', async (req, res) => {
   //   运维必须先加 acceptActive 才看得到事实，属于本末倒置（2026-09-24 冒烟 T4 抓出）。
   const wouldBlock = activeSeatCount > 0 && !acceptActive;
   if (!force) {
-    console.log('[admin] 🔍 purge dry-run scopes=' + scopes.join(',') +
+    console.log('[admin] 🔍 purge dry-run scopes=' + scopes.join(',') + ' jti=' + (jti || '-') +
       ' keys=' + totalKeys + ' activeSeats=' + activeSeatCount + ' ip=' + ip);
     return res.json(Object.assign({}, base, {
       ok: true, dryRun: true, wouldBlock: wouldBlock,
@@ -2113,11 +2153,11 @@ app.post('/__admin/purge', async (req, res) => {
   const deleted = {};
   const failed = {};
   for (const s of scopes) {
-    const keys = await purgeListKeys(s);
+    const keys = await purgeListKeys(s, jti || undefined);
     if (keys === null) { failed[s] = 'rescan-failed'; continue; }
     let done = 0;
     for (let i = 0; i < keys.length; i += PURGE_BATCH) {
-      const n = await purgeDropKeys(s, keys.slice(i, i + PURGE_BATCH));
+      const n = await purgeDropKeys(s, keys.slice(i, i + PURGE_BATCH), jti || undefined);
       if (n < 0) { failed[s] = 'del-failed'; break; }
       done += n;
     }
@@ -2127,7 +2167,7 @@ app.post('/__admin/purge', async (req, res) => {
   // ── 第四步：复核（验证，而不是假定）──
   const left = {};
   for (const s of scopes) {
-    const k = await purgeListKeys(s);
+    const k = await purgeListKeys(s, jti || undefined);
     left[s] = k === null ? null : k.length;   // null 明确表示「复核不出来」，不与 0 混淆
   }
 
@@ -2136,13 +2176,14 @@ app.post('/__admin/purge', async (req, res) => {
   }
 
   const allGone = scopes.every((s) => left[s] === 0);
-  console.log('[admin] 🧹 purge 完成 scopes=' + scopes.join(',') +
+  console.log('[admin] 🧹 purge 完成 scopes=' + scopes.join(',') + ' jti=' + (jti || '-') +
     ' deleted=' + JSON.stringify(deleted) + ' left=' + JSON.stringify(left) +
     ' activeSeatsBefore=' + activeSeatCount + ' ip=' + ip);
   return res.json(Object.assign({}, base, {
     ok: allGone && !Object.keys(failed).length,
     dryRun: false, deleted: deleted, failed: failed, left: left, cleared: allGone,
-    hint: 'redis 已按 scope 清空。若还要恢复「换机拦截」，让客户在新机器上激活即可 —— ' +
+    hint: (jti ? 'redis 已清空 jti ' + jti + ' 的所选 scope。' : 'redis 已按 scope 清空。') +
+      '若还要恢复「换机拦截」，让客户在新机器上激活即可 —— ' +
       '空表按首次激活处理；额度（码内 machines）仍然生效。',
   }));
 });
