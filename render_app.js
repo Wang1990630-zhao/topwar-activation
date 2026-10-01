@@ -1951,14 +1951,35 @@ const PURGE_BATCH = 40;        // 单次 DEL 的 key 数（Upstash REST 走 URL�
  * 把扫不到当没有，运维就会以为清干净了（本系统反复强调的那个坑）。
  */
 async function purgeListKeys(scope, jti) {
-  // ★ jti 模式：key 形态是固定的 `前缀 + jti`，**根本不需要扫**（也不需要 keys 权限）。
-  //   这样即使 upstash 的 /keys/* 被限了，单枚码清理照样能跑。
+  // ★ jti 模式：key 形态是固定的 `前缀 + jti`，**不需要 keys 扫描**。
+  //   但**必须真的查一次存在性** —— 见下面 2026-10-01 的修正说明。
   if (jti) {
     if (STATE_BACKEND !== 'redis') {
       const map = scope === 'act' ? memStore : (scope === 'lg' ? memLg : memExt);
       return map.has(jti) ? [jti] : [];       // memory 后端存的是裸 jti
     }
-    return [PURGE_PREFIXES[scope] + jti];     // redis 存的是带前缀的完整 key
+    // 🔴 2026-10-01 修正（**上一版这里是 `return [前缀+jti]` 无条件返回，是个真 bug**）：
+    //   无条件返回会让"复核"永远报「还剩 1 个」——因为复核走的就是本函数，
+    //   删完再扫，它照样吐一个 key 出来 ⇒ 明明删干净了却一直提示「未完全清空」。
+    //   实测：第一次 --force 删完（DEL 命中，bindings 里该码确实消失），
+    //   紧接着再跑一次 ⇒ `已删 0 个 / 复核剩余 1 个` —— 数字自相矛盾，就是这个 bug。
+    //   ⇒ 必须用 EXISTS 真查一次。查不到就返回空数组（= 已经没了，与全局模式的语义对齐）。
+    const key = PURGE_PREFIXES[scope] + jti;
+    try {
+      const r = await fetch(UPSTASH_URL + '/exists/' + encodeURIComponent(key), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      // ⚠ 探不到（网络/权限）⇒ 返回 null（=「扫不到」，不是「没有」）——
+      //   保持与全局模式同一条纪律：绝不把"读不到"当"已清空"。
+      if (!r.ok) return null;
+      const j = await r.json();
+      const n = Number(j && j.result);
+      if (!Number.isFinite(n)) return null;
+      return n > 0 ? [key] : [];
+    } catch (e) {
+      console.warn('[purge] jti 存在性探测失败 scope=' + scope + ':', e.message);
+      return null;
+    }
   }
   if (STATE_BACKEND !== 'redis') {
     // memory 后端的三个 Map 存的都是**裸 jti**（无前缀），与 redis 的 key 形态不同。
