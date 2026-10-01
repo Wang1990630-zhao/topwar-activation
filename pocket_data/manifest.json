@@ -1,18 +1,21 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.3",
-  "buildDate": "2026-09-29",
+  "version": "1.3.4",
+  "buildDate": "2026-10-01",
   "changelog": [
-    "整体功能优化与风控优化，日常+活动+打野+卡车+跟车可同步执行"
+    "新增免费礼包领取",
+    "新增战斗标签功能",
+    "新增0点重置功能",
+    "新增手机号登录"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 1196093,
-  "sha256": "e9ebc79dac6b64da41389457d5ba33f4484a55128d2eb162d33d35f8b44d40f0",
+  "fileSize": 1384948,
+  "sha256": "fd981bb29bd598d225ed880b8f7d6c861c02638e506ada3cf3d843ab8482cf65",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "QGTix1NPEkiY2xTLUqmxl+EMhL876hKLmYMwE1zzTbIMmj/UkxpsivgskIXVFlkcnXF1DEtiQ+q0b9lM7EI8Bg=="
+  "sig": "USnpNM/zDjFbosWskU8SIaYWg5WSwIjiquDL5u97dXi74Ytl1mbAV2f83VfGSexPQIQeQeG8FXPh8rIjxNZJBQ=="
 }
