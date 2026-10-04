@@ -1,19 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.9",
+  "version": "1.3.10",
   "buildDate": "2026-10-04",
   "changelog": [
-    "【新增】泰坦藏宝图 / 空投 新增「行军加速」设置：可分别填写高级行军加速、行军加速的使用次数，领取后自动对本次行军队列依次加速",
-    "【优化】送花 / 海妖 / 炽天 改为依次执行（随机间隔 1~3 秒），避免多个功能同时发起相互冲突"
+    "优化脚本使用体验"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 1498691,
-  "sha256": "419d550ecf192430b4da58b8d59064843a721aacf2677684e4e2017190da8513",
+  "fileSize": 1499444,
+  "sha256": "30176f39b828a6740a917d4f62546bf1c5ccc3d94e24bd9845ca7bf5f7b3b1ba",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "Cvw6ujxhQ+hEdm5ypdvXHc2PffnDFE/7FtNoM/wly+wH1bU1dF4bN6n8hQP5V1KjTVPUyVdY+3SugO4qeIv5DA=="
+  "sig": "nsf63hxhjQKIc3MlY42emFLrBkMI/WpHpAHgJgQiVNmNsTBcBMkq7B8ST0m3V8lmgr9CIGHQlKATuvg7KK4FBw=="
 }
