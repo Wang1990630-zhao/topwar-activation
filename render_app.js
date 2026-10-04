@@ -320,6 +320,14 @@ function hmacHex(data) {
 // v5 末尾显式加 '|5'：将来 v6 若增加字段变成 7 段，machines=1/slots=0 的 v5 串
 // 不会与某个 v6 串意外重合（见《授权模型v5》§2.2）。
 function codeSignData(p) {
+  // v6（2026-10-04 新增）：末尾多一段「允许端」（normCodePlat 归一后的 'exe'|'apk'|'any'），
+  // 版本标记升级为 '6'。与 keygen_v5.js signPayload() 的 v>=6 分支逐字一致。
+  // ⇒ v5 码（6 段）与 v6 码（7 段）签名串不同 ⇒ 不会意外撞签名。
+  if (Number(p.v) >= 6) {
+    return [p.exp, p.iat, p.jti || '',
+      String(Number(p.machines) || 0), String(Number(p.slots) || 0),
+      normCodePlat(p.plat), '6'].join('|');
+  }
   if (Number(p.v) >= 5) {
     return [p.exp, p.iat, p.jti || '',
       String(Number(p.machines) || 0), String(Number(p.slots) || 0), '5'].join('|');
@@ -411,6 +419,20 @@ const PLAT_APK = 'apk';
  */
 function normPlat(x) {
   return String(x == null ? '' : x).trim().toLowerCase() === PLAT_APK ? PLAT_APK : PLAT_DEFAULT;
+}
+
+/**
+ * 归一化「**码内允许端**」（v6 端限定码，2026-10-04 新增）。
+ * 与上面 normPlat() 的语义**刻意不同**，别混用：
+ *   · normPlat()      = 归一客户端**上报**的端，兜底 'exe'（客户端只可能是 exe/apk）
+ *   · normCodePlat()  = 归一码里**声明允许**的端，兜底 'any'（'any' = 两端都能用）
+ * 返回 'exe' | 'apk' | 'any'。缺失 / 'any' / 未知一律 'any' ⇒ 全部 v5 码天然不限额。
+ * ⚠ 必须与 keygen_v5.js 的 normPlat() **逐字一致**（那边默认也是 'any'）——
+ *   两端口径一旦走偏，签出来的码服务端验签就会失配。
+ */
+function normCodePlat(x) {
+  const s = String(x == null ? '' : x).trim().toLowerCase();
+  return (s === 'exe' || s === 'apk') ? s : 'any';
 }
 
 /**
@@ -981,15 +1003,37 @@ app.post('/verify', async (req, res) => {
     if (!payload || !payload.v || !payload.exp || !payload.iat || !payload.sig) {
       return res.json({ ok: false, error: '激活码缺少必要字段' });
     }
-    // v5 硬切：只接受 v5 码（v2–v4 分支在 codeSignData 里保留但不再走到，见 v5 §2.3）
-    if (Number(payload.v) !== 5) {
-      return res.json({ ok: false, error: '不支持的激活码版本（本服务仅接受 v5 机器席位码）' });
+    // v5/v6：两种机器席位码都接受 —— v5 无端限定，v6 带端限定（2026-10-04 新增）。
+    // v2–v4 分支在 codeSignData 里保留但不再走到（见 v5 §2.3）。
+    if (Number(payload.v) !== 5 && Number(payload.v) !== 6) {
+      return res.json({ ok: false, error: '不支持的激活码版本（本服务仅接受 v5/v6 机器席位码）' });
     }
 
-    // 2. 验签（签名串见 codeSignData；v5 = exp|iat|jti|machines|slots|5）
+    // 2. 验签（签名串见 codeSignData；v5 = exp|iat|jti|machines|slots|5，
+    //    v6 = exp|iat|jti|machines|slots|plat|6）
     const expectedSig = hmacHex(codeSignData(payload)).slice(0, 16);
     if (payload.sig !== expectedSig) {
       return res.json({ ok: false, error: '签名校验失败：激活码无效或被篡改' });
+    }
+
+    // 2b. ★ 端限定（v6 码）—— 「这枚码允许在哪个端激活」
+    //   allowPlat ∈ {'exe','apk','any'}：'any'/缺失 ⇒ 不限（两端都能用，兼容全部 v5 码）；
+    //   'exe'/'apk' ⇒ 只准该端，与客户端上报端（plat）不一致即拒。
+    //   ⚠ allowPlat 已含在签名串里（codeSignData v6）⇒ 客户改不动它；
+    //     但 plat 是客户端自报值（可伪造）⇒ 挡的是「随手把码用到另一端的诚实客户」，
+    //     挡不住刻意伪装端的有心人（与席位分端同一天花板，见 PLAT_DEFAULT 注释）。
+    //   位置：在验签之后、黑名单之前 —— 先把「码无效/被篡改」报出来，再判端。
+    const allowPlat = normCodePlat(payload.plat);
+    if (allowPlat !== 'any' && allowPlat !== plat) {
+      console.log('[verify] ⛔ 拒绝：端限定不匹配 码允许=' + allowPlat + ' 上报=' + plat +
+        ' jti=' + (payload.jti || '-') + ' mid=' + mid.slice(0, 8) + ' ip=' + ip);
+      return res.json({
+        ok: false, platLimit: true,
+        allowPlat: allowPlat, actualPlat: plat,
+        error: '此激活码仅授权' + (allowPlat === PLAT_APK ? '手机端' : '电脑端') +
+          '使用，当前为' + (plat === PLAT_APK ? '手机端' : '电脑端') +
+          '。如需在' + (plat === PLAT_APK ? '手机端' : '电脑端') + '使用，请联系管理员。',
+      });
     }
 
     // 3. 黑名单（吊销）
