@@ -2,10 +2,10 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.3.10",
-  "buildDate": "2026-10-04",
+  "version": "1.3.11",
+  "buildDate": "2026-10-05",
   "changelog": [
-    "优化脚本使用体验"
+    "【APP版本问题优化】"
   ],
   "fileSize": 467980
 };
