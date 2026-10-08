@@ -1,19 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.13",
-  "buildDate": "2026-10-07",
+  "version": "1.3.14",
+  "buildDate": "2026-10-08",
   "changelog": [
-    "【新增】异兽培育",
-    "【新增】6 级田自动查找下田"
+    "优化异兽功能，日常和活动功能优化"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 1589775,
-  "sha256": "6c51a3226347bd258461ae198ed58488dd1d07b20fd50bfc9908ba4cec58940c",
+  "fileSize": 1733626,
+  "sha256": "f2ab67ae727a88b6c4b789bd5bbe0ab60e819f4bfef2d1e013362acaac4363d6",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "FBjEbAFzPzz80UUbmZ11IxHwSv8Bg1bhrsKcmYf+6Qztr5S7JpZzPLLERnnrQ9zABuYcGh1ucOj7C13fz5+mCw=="
+  "sig": "uYjOYTk1A3rlpL3VqXw04GK8ycCrnq+s8o3CK2tlO8nzqPgZxz6ucTtM8w4qibtVQk/7R0yMFSsqXkVIzLdUCA=="
 }
