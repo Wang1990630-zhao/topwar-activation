@@ -2486,6 +2486,42 @@ app.post('/api/queue-power', async (req, res) => {
   }
 });
 
+// 正式端点 ②：POST { sid } → { ok, sid, total, list }
+// 与 /api/queue-power 共用同一份「按 sid 缓存的全服快照」（_qzPullServer），
+//   区别只在出口：那个按 pid(=uid) 只回一条，这个回整份【精简列表】。
+// 用途：脚本「跨区查战力」要把协议层没有的 7 列（队列战力/兵力/出征/军种/职业/职业进度/英雄）
+//   按 uid 合并进 1659 type:4 的 Top100 —— 必须全服列表；单条端点做不到，
+//   循环 100 次又会撞 _qzGuard 的 20/min 限流。
+// 带宽：精简后每服 ~60KB（原始 ~560KB），限流沿用 _qzGuard（20/min/IP）。
+const _QZ_SLIM_FIELDS = ['uid', 'name', 'aid', 'level', 'isOnline', 'arenaPower', 'armyPower',
+  'armyPowerString', 'totalArmyNums', 'extraArmyNums', 'herosString', 'career', 'careerProgress', 'maxArmyNum'];
+
+// 只挑合并用得到的字段（原始记录里 battles[] 才是大头，只取 battles[0].maxArmyNum）
+function _qzSlim(list) {
+  return (list || []).map((m) => {
+    const o = {};
+    for (const k of _QZ_SLIM_FIELDS) if (m && m[k] !== undefined) o[k] = m[k];
+    const b = m && Array.isArray(m.battles) && m.battles[0];
+    if (b && b.maxArmyNum != null) o.battleMaxArmyNum = b.maxArmyNum;   // 出征（源脚本口径 = battles[0].maxArmyNum）
+    return o;
+  });
+}
+
+app.post('/api/queue-power/list', async (req, res) => {
+  if (_qzGuard(req, res)) return;
+  const sid = String((req.body || {}).sid || '').trim();
+  if (!/^[0-9]{1,20}$/.test(sid)) {
+    return res.status(400).json({ ok: false, error: 'sid must be digits' });
+  }
+  try {
+    const list = await _qzPullServer(sid);
+    return res.json({ ok: true, sid: sid, total: list.length, list: _qzSlim(list) });
+  } catch (e) {
+    console.error('[qz] list relay failed:', (e && e.message) || e);
+    return res.status(502).json({ ok: false, error: String((e && e.message) || e) });
+  }
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
