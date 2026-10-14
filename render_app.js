@@ -2522,6 +2522,59 @@ app.post('/api/queue-power/list', async (req, res) => {
   }
 });
 
+// ═══════════════════════════════════════════════════════════
+// 假面宝箱情报中转（2026-10-14 新增）
+//
+// 背景：上游 https://game.funcc.xyz/api/mask-intel **零 ACAO 头** ⇒ 页面上下文直连必被 CORS 拦
+//   （实测控制台：No 'Access-Control-Allow-Origin' header is present / net::ERR_FAILED）。
+//   能用的通道只有「扩展后台（GM_xmlhttpRequest）」或「自建中转」；电脑版任务面板是 @grant none
+//   （加 grant 会被移进隔离世界 ⇒ __require/cc 全不可见、55 个插件报废），拿不到 GM
+//   ⇒ 只能走本中转。与 /api/queue-power 同一套理由（MEM-02 §七）。
+//
+// 契约：GET /api/mask-intel → 原样透传上游 JSON（{code,data,fetchedAt,message}）
+//   ⇒ 客户端解析逻辑与直连完全一致，除地址外零适配。
+// 特性：① 全局 CORS 中间件已给 ACAO:*（无需额外头）
+//       ② 20s 内存缓存：多客户端同时巡检不会放大上游请求
+//       ③ 独立限流 60/min/IP（插件本身 20 分钟才一次，正常远达不到）
+//       ④ 上游超时 8s；失败回 502 {ok:false} ⇒ 客户端自动降级到下一条候选
+// ═══════════════════════════════════════════════════════════
+const _MI_UPSTREAM = 'https://game.funcc.xyz/api/mask-intel';
+const _MI_TTL = 20 * 1000;
+let _miCache = null;                      // { at, body }
+
+async function _miFetchUpstream() {
+  const r = await fetch(_MI_UPSTREAM, {
+    method: 'GET',
+    headers: {
+      'Accept': 'application/json, text/plain, */*',
+      'User-Agent': _QZ_UA,
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+  const txt = await r.text();
+  if (!r.ok) throw new Error('upstream HTTP ' + r.status);
+  return txt;
+}
+
+app.get('/api/mask-intel', async (req, res) => {
+  if (rateLimited('mi:' + clientIp(req), 60, 60 * 1000)) {
+    return res.status(429).json({ ok: false, error: 'rate limited: 60/min per IP' });
+  }
+  if (_miCache && (Date.now() - _miCache.at) < _MI_TTL) {
+    res.set('X-Mask-Intel-Cache', 'hit');
+    return res.status(200).send(_miCache.body);
+  }
+  try {
+    const txt = await _miFetchUpstream();
+    _miCache = { at: Date.now(), body: txt };
+    res.set('X-Mask-Intel-Cache', 'miss');
+    return res.status(200).send(txt);
+  } catch (e) {
+    console.error('[mi] relay failed:', (e && e.message) || e);
+    return res.status(502).json({ ok: false, error: String((e && e.message) || e) });
+  }
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
