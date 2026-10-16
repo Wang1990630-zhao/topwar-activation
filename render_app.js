@@ -84,8 +84,19 @@ app.use((req, res, next) => {
 });
 
 // OPTIONS 预检兜底（不依赖路由匹配，避免 path-to-regexp 版本差异）
+//
+// 2026-10-16 修复（APK 内所有 JSON POST 全部 "Failed to fetch" 的根因）：
+//   这里原本是 res.status(204).end() —— 0 字节 body；而上面的全局中间件给
+//   **每一个**响应都打了 Content-Type: application/json。托管平台
+//   （Render 边缘 / Cloudflare）的压缩层据此判定"可压缩"，于是给这个
+//   0 字节的 204 挂上了 Content-Encoding（实测恒定 br，请求写 identity 也回 br）。
+//   新版 Chromium 对无 body 状态码豁免压缩头，但 Chrome 91（MuMu 内置 WebView）
+//   会去解码一个空压缩流 → net::ERR_CONTENT_DECODING_FAILED → **预检失败**
+//   → 真正的 POST 被浏览器拦下 → fetch 抛 Failed to fetch。
+//   实测连带 /verify（激活校验）、/renew（续期）在 APK 里全部失效。
+//   改成 200 + 真实 body 后压缩头与内容自洽；CORS 规范接受任意 2xx 预检响应。
 app.use((req, res, next) => {
-  if (req.method === 'OPTIONS') return res.status(204).end();
+  if (req.method === 'OPTIONS') return res.status(200).json({ ok: true });
   next();
 });
 
