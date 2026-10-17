@@ -2,16 +2,15 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.3.20",
-  "buildDate": "2026-10-13",
+  "version": "1.3.21",
+  "buildDate": "2026-10-17",
   "changelog": [
-    "【新增】8 国标签",
-    "【优化】打野功能与 8 国标签功能相互区分",
-    "【新增】制药领取与制作功能",
-    "【优化】集结功能优化",
-    "【优化】日常功能防封加固优化",
-    "【优化】采集时间优化",
-    "【优化】APP 版本全屏优化"
+    "【新增】假面功能：独立按钮；检测到宝箱期间自动暂停其它功能，执行完成后恢复原先暂停的功能",
+    "【新增】异兽秘境",
+    "【新增】迁城攻击",
+    "【新增】异兽培育分享（未输入指定 UID 时才执行）",
+    "【新增】帝国宝藏",
+    "【优化】排版与功能整体使用体验"
   ],
   "fileSize": 467980
 };
@@ -379,6 +378,25 @@ const SLOT_INVALID = -1;
 // 正规 EXE 一定带号 ⇒ 本项目至今从未对外分发 ⇒ 收紧零误伤。
 // 要回退旧宽松语义：设环境变量 SLOT_STRICT=0。
 const SLOT_STRICT = String(process.env.SLOT_STRICT || '1') !== '0';
+
+// ── 在线权（live）开关 ──
+// 语义：一个码「每端同时允许几台机器在线」。与 machines 的区别：
+//   machines 管「能绑几台」（绑了不占在线额），live 管「能同时在线几台」。
+// ⚠ 老码没有 live 字段 ⇒ 一律视为 0 ⇒ 不执法，行为与本改造前逐字一致（免疫）。
+//
+// 默认 **off**，这是刻意的：
+//   1) 执法需要 /renew 把「最后在线时间」写回席位表 ⇒ 每次续期从 1 条 redis 命令
+//      变成 2 条。100 窗 24h 在线时约 115 万/月，超过 Upstash 免费额度 50 万。
+//      闸门没算清之前不开，避免"功能上线即欠费"。
+//   2) 真正的「1 码 1 窗」需要区分「同一台机器上的两个进程」，仅凭 mid+slot 区分不了
+//      （客户把每个窗口都报 slot=1 就能绕过）⇒ 必须等客户端上报进程标识。
+//   3) 但开关和**止血命令**必须先就位：出问题时要能 10 秒关掉，而不是重新部署。
+const LIVE_DIM_ENV = String(process.env.LIVE_DIM || 'off').trim().toLowerCase() === 'on';
+// 运行时覆盖：null = 跟随环境变量；true/false = 管理命令强制（进程内，重启失效）
+let _liveDimRuntime = null;
+function liveDimOn() {
+  return _liveDimRuntime === null ? LIVE_DIM_ENV : _liveDimRuntime;
+}
 
 /**
  * 归一化客户端上报的槽位号 —— **三态**，绝不能把「没报」和「乱报」压成一个值。
@@ -942,6 +960,10 @@ app.get(['/', '/health'], (req, res) => {
     slotMax: SLOT_MAX,
     // 「有限额却未上报槽位」是否收紧（2026-09-24 安全加固）。远程确认用，不必翻日志。
     slotStrict: SLOT_STRICT ? 'on' : 'off',
+    // 在线权（每端同时几台在线）是否执法（2026-10-17）。
+    // 默认 off ⇒ 行为与本改造前完全一致；字段存在是为了**远程确认到底开没开**，
+    // 不用去翻 Render 环境变量或日志。
+    liveDim: liveDimOn() ? 'on' : 'off',
     // ★ 端维度席位（2026-09-26 新增，远程确认这个改造到底部署了没有）：
     //   'mid+plat' = 席位按「机器 + 端」分组，machines 的语义 = **每个端各**最多 N 台
     //   ⇒ machines=1 即「1 台电脑 + 1 部手机」。**字段缺失 = 改造前的旧代码**（只按 mid 算）。
@@ -1229,6 +1251,14 @@ app.post('/verify', async (req, res) => {
       jti: payload.jti || '',
       // 窗口额度随 token 走：/renew 时用它复核客户端上报的槽位号
       maxSlots: slots,
+      // ★ 2026-10-17 补：槽位号必须一起签进 token。
+      //   历史缺陷：claims 只带 maxSlots、不带 slot ⇒ /renew 签发新 token 时
+      //   `slot: slot` 也无从取，只能靠 body 现取 ⇒ 「token 属于第几号窗口」
+      //   这件事在 token 里根本不存在，任何基于 claims.slot 的比对都会静默跳过
+      //   （不报错、不告警，看起来一切正常）。
+      //   ⚠ 仅签发、不在本批新增拒绝分支：窗口号可能因启动方式变化而变，
+      //     直接比对会误杀正常客户。真正的「1 码 1 窗」由在线席位表执法。
+      slot: slot,
       machineCount: machineCount,
       v: 2,
     };
@@ -1261,7 +1291,17 @@ app.post('/verify', async (req, res) => {
       maxMachines: machines,
     });
   } catch (e) {
-    return res.json({ ok: false, error: '服务器错误：' + (e && e.message ? e.message : String(e)) });
+    // ⚠⚠ 这里的 network:true 是**必需品，不是可选优化**。
+    // 客户端 _p3_build.js 的失败判定是 `invalid: !j.network`：
+    //   · 有 network:true ⇒ 走「网络/服务端故障」分支 ⇒ 计数重试、保留本地授权
+    //   · 没有          ⇒ invalid:true ⇒ 客户端把它当**权威拒绝** ⇒ 立即清授权 + 停机
+    // 服务端自己抛异常（redis 结构性错误、JSON 异常、undefined 属性访问…）是
+    // **基础设施故障**，与「这枚码无效」毫无关系。少了这个字段，一次 TypeError
+    // 就会让当次所有激活请求的客户看到"激活码无效"，并清掉他们已有的授权状态。
+    return res.json({
+      ok: false, network: true,
+      error: '服务器错误：' + (e && e.message ? e.message : String(e)),
+    });
   }
 });
 
@@ -1480,6 +1520,10 @@ app.post('/renew', async (req, res) => {
       hardExp: effHard,
       jti: claims.jti,
       maxSlots: maxSlots,
+      // ★ 2026-10-17 补：续期必须把 slot 原样传下去。
+      //   缺了它，第一次续期就把 claims.slot 洗成 undefined ⇒ 之后所有
+      //   「这个 token 属于几号窗口」的判断全部静默失效（无报错、无告警）。
+      slot: slot,
       machineCount: Number(claims.machineCount) || 0,
       v: 2,
     });
@@ -1500,7 +1544,14 @@ app.post('/renew', async (req, res) => {
       notice: PAYLOAD_NOTICE || undefined,
     });
   } catch (e) {
-    return res.json({ ok: false, error: '服务器错误：' + (e && e.message ? e.message : String(e)) });
+    // ⚠⚠ 同 /verify：缺 network:true ⇒ 客户端 invalid:true ⇒ 清授权停机。
+    // 这个端点的爆炸半径比 /verify 更大 —— 它每 15 分钟被**全部在线窗口**各调一次。
+    // 只要这里漏一个属性访问引发的 TypeError，就是「全网客户同时掉授权」，
+    // 而且客户端会静默清掉本地 token，客户必须重新输码。
+    return res.json({
+      ok: false, network: true,
+      error: '服务器错误：' + (e && e.message ? e.message : String(e)),
+    });
   }
 });
 
@@ -1738,6 +1789,45 @@ app.post('/__admin/unban', (req, res) => {
     // 环境变量里的封禁解不掉 —— 必须去 Render 改，否则调用方会误以为解封成功
     permanentRemains: permanent,
     hint: permanent ? '该 mid 仍在环境变量 BLACKLIST_MIDS 中，需去 Render 删除后重新部署' : '',
+  });
+});
+
+// ── 在线权开关（2026-10-17）—— 应急预案要求的「10 秒止血」通道 ──
+//
+// 为什么必须有：在线权（LIVE_DIM）一旦执法，判断出错的代价是「客户开不了第二个窗口」
+// 或「正常换机被锁在门外」。修代码 → 构建 → 推送 Render → 重启，最快也要 3~5 分钟，
+// 期间客户一直在报错。这个端点把止血变成一条命令、1 秒生效、无需重启。
+//
+// 语义：只改**进程内**开关，不动环境变量 ⇒ Render 重启后回到 LIVE_DIM 的默认值。
+//   这是刻意的 —— 止血是临时的；永久变更应该落到环境变量里（可审计、可复查）。
+app.post('/__admin/live-off', (req, res) => {
+  if (adminDenied(req, res)) return;
+  _liveDimRuntime = false;
+  console.log('[admin] 🛑 在线权已关闭（运行时止血，重启后恢复默认）');
+  res.json({ ok: true, liveDim: 'off', runtime: true, envDefault: LIVE_DIM_ENV ? 'on' : 'off' });
+});
+
+app.post('/__admin/live-on', (req, res) => {
+  if (adminDenied(req, res)) return;
+  _liveDimRuntime = true;
+  console.log('[admin] ▶️ 在线权已开启（运行时，重启后恢复默认）');
+  res.json({ ok: true, liveDim: 'on', runtime: true, envDefault: LIVE_DIM_ENV ? 'on' : 'off' });
+});
+
+app.post('/__admin/live-auto', (req, res) => {
+  if (adminDenied(req, res)) return;
+  _liveDimRuntime = null;
+  console.log('[admin] ↺ 在线权恢复跟随环境变量：' + (LIVE_DIM_ENV ? 'on' : 'off'));
+  res.json({ ok: true, liveDim: LIVE_DIM_ENV ? 'on' : 'off', runtime: false });
+});
+
+app.get('/__admin/live', (req, res) => {
+  if (adminDenied(req, res)) return;
+  res.json({
+    ok: true,
+    liveDim: liveDimOn() ? 'on' : 'off',
+    envDefault: LIVE_DIM_ENV ? 'on' : 'off',
+    runtimeOverride: _liveDimRuntime,
   });
 });
 
