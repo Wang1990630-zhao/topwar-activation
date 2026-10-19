@@ -2,15 +2,14 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.3.21",
-  "buildDate": "2026-10-17",
+  "version": "1.3.23",
+  "buildDate": "2026-10-19",
   "changelog": [
-    "【新增】假面功能：独立按钮；检测到宝箱期间自动暂停其它功能，执行完成后恢复原先暂停的功能",
-    "【新增】异兽秘境",
-    "【新增】迁城攻击",
-    "【新增】异兽培育分享（未输入指定 UID 时才执行）",
-    "【新增】帝国宝藏",
-    "【优化】排版与功能整体使用体验"
+    "【优化】夺宝功能",
+    "【优化】藏宝图跨周未领取功能",
+    "【优化】执行记录不显示",
+    "【优化】假面功能领取时间",
+    "【修复】送花功能"
   ],
   "fileSize": 467980
 };
@@ -335,6 +334,14 @@ function hmacHex(data) {
 // v5 末尾显式加 '|5'：将来 v6 若增加字段变成 7 段，machines=1/slots=0 的 v5 串
 // 不会与某个 v6 串意外重合（见《授权模型v5》§2.2）。
 function codeSignData(p) {
+  // v7（2026-10-19 新增）：在 v6 的「允许端」之后再插一段「同时在线台数」，
+  // 版本标记升级为 '7'。与 keygen_v5.js signPayload() 的 v>=7 分支逐字一致。
+  // ⇒ v5（6 段）/v6（7 段）/v7（8 段）签名串互不重合，不会意外撞签名。
+  if (Number(p.v) >= 7) {
+    return [p.exp, p.iat, p.jti || '',
+      String(Number(p.machines) || 0), String(Number(p.slots) || 0),
+      normCodePlat(p.plat), String(Number(p.live) || 0), '7'].join('|');
+  }
   // v6（2026-10-04 新增）：末尾多一段「允许端」（normCodePlat 归一后的 'exe'|'apk'|'any'），
   // 版本标记升级为 '6'。与 keygen_v5.js signPayload() 的 v>=6 分支逐字一致。
   // ⇒ v5 码（6 段）与 v6 码（7 段）签名串不同 ⇒ 不会意外撞签名。
@@ -379,19 +386,21 @@ const SLOT_INVALID = -1;
 // 要回退旧宽松语义：设环境变量 SLOT_STRICT=0。
 const SLOT_STRICT = String(process.env.SLOT_STRICT || '1') !== '0';
 
-// ── 在线权（live）开关 ──
-// 语义：一个码「每端同时允许几台机器在线」。与 machines 的区别：
-//   machines 管「能绑几台」（绑了不占在线额），live 管「能同时在线几台」。
-// ⚠ 老码没有 live 字段 ⇒ 一律视为 0 ⇒ 不执法，行为与本改造前逐字一致（免疫）。
+// ── 在线权（live）总闸 ──
+// 语义（2026-10-19 落地）：**码内 `live` 字段**决定「同一枚码同时允许几台机器在线」
+// （跨端，不区分 exe/apk）。本常量只是**总闸**，用于出故障时一键全停执法。
 //
-// 默认 **off**，这是刻意的：
-//   1) 执法需要 /renew 把「最后在线时间」写回席位表 ⇒ 每次续期从 1 条 redis 命令
-//      变成 2 条。100 窗 24h 在线时约 115 万/月，超过 Upstash 免费额度 50 万。
-//      闸门没算清之前不开，避免"功能上线即欠费"。
-//   2) 真正的「1 码 1 窗」需要区分「同一台机器上的两个进程」，仅凭 mid+slot 区分不了
-//      （客户把每个窗口都报 slot=1 就能绕过）⇒ 必须等客户端上报进程标识。
-//   3) 但开关和**止血命令**必须先就位：出问题时要能 10 秒关掉，而不是重新部署。
-const LIVE_DIM_ENV = String(process.env.LIVE_DIM || 'off').trim().toLowerCase() === 'on';
+//   · 码内 live = 0 / 缺失（**全部 v5/v6 老码**）⇒ 永不执法，行为与改造前逐字一致；
+//   · 码内 live = 1 ⇒ 任意一端上线，另一端在下一次续期（≤15 分钟）被拒并停机；
+//   · 码内 live = 2 ⇒ 允许 2 台同时在线。
+//
+// 总闸默认 **on**：新档位发码即生效，不需要再改 Render 环境变量（避免「发了码不生效」
+// 的误判）。出问题改 LIVE_DIM=off 或 `_admin.js live-off` 即可（进程内立即生效）。
+//
+// 代价（已核过账）：带 live 的码，/renew 从 2 条 redis 命令变 3 条（多一次 stateSet 写心跳）
+//   ⇒ 15 分钟周期下 8,640 条/月/窗口 ⇒ 500K 免费额度约 57 个在线窗口。
+//   不带 live 的码**零增长**（走原来的只读路径）。
+const LIVE_DIM_ENV = String(process.env.LIVE_DIM || 'on').trim().toLowerCase() === 'on';
 // 运行时覆盖：null = 跟随环境变量；true/false = 管理命令强制（进程内，重启失效）
 let _liveDimRuntime = null;
 function liveDimOn() {
@@ -893,6 +902,76 @@ async function seatIsRevoked(jti, mid) {
   return !!(mine && mine.revoked);
 }
 
+/**
+ * 一次读同时给出「解绑」与「被顶替」两项判定（2026-10-19）。
+ *
+ * 为什么不直接用 seatIsRevoked：/renew 每 15 分钟被每个在线窗口各调一次，
+ * 多读一次 redis 就是配额翻倍（500K/月 是硬天花板）。这里把两项判定并到同一次
+ * stateGetSeats 上 ⇒ **命令数不增**。
+ *
+ * 返回：
+ *   ok=false      ⇒ 席位表读不到（信息不可信）⇒ 调用方**不执法**（与 seatIsRevoked 同一原则）
+ *   revoked=true  ⇒ 已解绑（原语义，逐字保留）
+ *   kicked=true   ⇒ 被别的端顶替（在线权 live 执法）
+ *   seats         ⇒ 原始席位数组（调用方要写回心跳时直接用，避免二次读）
+ */
+async function seatVerdict(jti, mid) {
+  const j = normJti(jti);
+  const m = normMid(mid);
+  if (!j || !m) return { ok: false, revoked: false, kicked: false, seats: [] };
+  const g = await stateGetSeats(j);
+  if (!g.ok) return { ok: false, revoked: false, kicked: false, seats: [] };
+  const mine = g.seats.filter((s) => s.mid === m)[0];
+  return {
+    ok: true,
+    revoked: !!(mine && mine.revoked),
+    // 被踢只在「没被解绑」时才算：解绑是更权威的判定，文案也该走解绑那条
+    kicked: !!(mine && mine.kickedAt && !mine.revoked),
+    seats: g.seats,
+  };
+}
+
+/**
+ * 在线权（live）执法 —— 一次调用完成「本人上线 + 超额席位被顶替」。
+ *
+ * 语义：liveMax = 同一枚码**同时在线的机器台数上限**（跨端，不区分 exe/apk）。
+ * 规则（后上线者胜）：
+ *   1. 本人刚激活 / 刚续期 ⇒ beatAt = now（宣示在线）；
+ *   2. 其它活跃席位按 beatAt 降序，只有前 liveMax-1 个能保持在线，其余标 kickedAt。
+ *
+ * ⚠ 被顶替用**独立字段 kickedAt**，绝不复用 revoked：
+ *   revoked 会释放名额（activeSeats 过滤掉它）⇒ 第 3 台能挤进来 ⇒ 买 2 台变无限台。
+ *
+ * @returns {number} 本次被顶替掉的台数
+ */
+function applyLiveWindow(seats, mid, liveMax, now) {
+  const limit = Number(liveMax) || 0;
+  if (limit <= 0) return 0;
+  const mine = (Array.isArray(seats) ? seats : []).filter((s) => isSeatObj(s) && s.mid === mid)[0];
+  if (!mine) return 0;
+  // 本人在线（激活 / 续期都算一次心跳）
+  mine.beatAt = now;
+  mine.kickedAt = 0;
+  mine.kickedBy = null;
+  const others = (Array.isArray(seats) ? seats : [])
+    .filter((s) => isSeatObj(s) && s.mid !== mid && !s.revoked)
+    .sort((a, b) => (Number(b.beatAt) || 0) - (Number(a.beatAt) || 0));
+  const keep = Math.max(0, limit - 1);   // 本机占一个名额
+  let kicked = 0;
+  others.forEach((s, i) => {
+    if (i < keep) {
+      // 额度允许它在线：若曾被踢过则复位（额度调大 / 名额腾出后自然复活）
+      s.kickedAt = 0;
+      s.kickedBy = null;
+    } else if (!s.kickedAt) {
+      s.kickedAt = now;
+      s.kickedBy = String(mid).slice(0, 8);
+      kicked++;
+    }
+  });
+  return kicked;
+}
+
 // ═══════════════════════════════════════════════════════════
 // 简易限流（内存，防暴力试码）
 // 只按来源 IP 计数；重启清零。Render 免费版重启会丢，属预期。
@@ -1041,10 +1120,11 @@ app.post('/verify', async (req, res) => {
     if (!payload || !payload.v || !payload.exp || !payload.iat || !payload.sig) {
       return res.json({ ok: false, error: '激活码缺少必要字段' });
     }
-    // v5/v6：两种机器席位码都接受 —— v5 无端限定，v6 带端限定（2026-10-04 新增）。
+    // v5/v6/v7：三种机器席位码都接受 —— v5 无端限定，v6 带端限定，
+    // v7 在 v6 之上再加「同时在线台数」（2026-10-19）。
     // v2–v4 分支在 codeSignData 里保留但不再走到（见 v5 §2.3）。
-    if (Number(payload.v) !== 5 && Number(payload.v) !== 6) {
-      return res.json({ ok: false, error: '不支持的激活码版本（本服务仅接受 v5/v6 机器席位码）' });
+    if (Number(payload.v) !== 5 && Number(payload.v) !== 6 && Number(payload.v) !== 7) {
+      return res.json({ ok: false, error: '不支持的激活码版本（本服务仅接受 v5/v6/v7 机器席位码）' });
     }
 
     // 2. 验签（签名串见 codeSignData；v5 = exp|iat|jti|machines|slots|5，
@@ -1147,6 +1227,8 @@ app.post('/verify', async (req, res) => {
     //   mid 不在且已满 → 拒绝（machineLimit）
     // machines=1 时自然退化成「首次激活绑机器」—— 不需要额外代码。
     const machines = Number(payload.machines) || 0;
+    // ★ 在线权（v7 码）：同码同时在线台数上限。0 / 缺失（全部 v5/v6 老码）⇒ 不执法。
+    const liveMax = Number(payload.live) || 0;
     let machineCount = 0;
     // 响应里回报的端 —— **不一定等于请求里的 plat**：换端请求可能被忽略（见下方分支）。
     // 单独用一个变量，是因为「客户端请求的端」与「本机实际所属的端」是两件事。
@@ -1221,6 +1303,10 @@ app.post('/verify', async (req, res) => {
             // 解绑后又被重新激活：复位该席位（firstSeen 重新计时，留痕便于对账）
             hit.revoked = false;
             hit.plat = plat;
+            // ★ 2026-10-19：旧的「被顶替」标记必须一起清 —— 否则解绑换机后
+            //   首次续期就被判 kicked（客户刚激活就掉线，且报错指向"另一端在用"）。
+            hit.kickedAt = 0;
+            hit.kickedBy = null;
             hit.firstSeen = now;
             hit.lastSeen = now;
             hit.lastIp = ip;
@@ -1233,6 +1319,24 @@ app.post('/verify', async (req, res) => {
               ' plat=' + plat + ' jti=' + payload.jti + ' mid=' + mid.slice(0, 8));
           }
           respPlat = plat;
+        }
+        // ★ 在线权（v7）：本人刚激活 ⇒ 宣示在线，同码其它端超额席位被顶替。
+        //   · 必须放在名额判定**之后**、stateSet **之前** —— 名额不变量先成立，再看在线数；
+        //   · 只改席位对象字段（beatAt / kickedAt / kickedBy），不增删数组元素 ⇒
+        //     「每端有效席位 ≤ machines」这条不变量天然不受影响；
+        //   · 必须整段包 try/catch 且异常**放行**：宁可这一次不执法，也不能因一个
+        //     字段访问异常把正常客户拦在门外（/verify 的 catch 会返回 network:true，
+        //     虽然不再清授权，但客户会看到"激活失败"）。
+        if (liveMax > 0 && liveDimOn()) {
+          try {
+            const nKicked = applyLiveWindow(seats, mid, liveMax, now);
+            if (nKicked > 0) {
+              console.log('[verify] ⏫ 在线权抢占：本机上线，顶掉 ' + nKicked + ' 台 jti=' +
+                payload.jti + ' live=' + liveMax + ' mid=' + mid.slice(0, 8) + ' plat=' + plat);
+            }
+          } catch (e) {
+            console.warn('[verify] 在线权判定异常，本次不执法（放行）:', e.message);
+          }
         }
         await stateSet(payload.jti, seats);
         // 对外计数 = **本机实际所属端**的席位（换端被忽略时仍是原端）。
@@ -1260,6 +1364,10 @@ app.post('/verify', async (req, res) => {
       //     直接比对会误杀正常客户。真正的「1 码 1 窗」由在线席位表执法。
       slot: slot,
       machineCount: machineCount,
+      // ★ 2026-10-19：在线权额度必须随 token 走。
+      //   /renew 只验 opaque token、不重解码激活码 ⇒ 拿不到码内 live
+      //   ⇒ 不签进 token 就只能在 /verify 那一次执法，续期阶段完全失守。
+      live: liveMax,
       v: 2,
     };
     const token = signToken(claims);
@@ -1289,6 +1397,8 @@ app.post('/verify', async (req, res) => {
       slot: slot,
       machineCount: machineCount,
       maxMachines: machines,
+      // 在线权上限（0 = 不执法）—— 客户端忽略，仅供排障对照
+      liveMax: liveMax,
     });
   } catch (e) {
     // ⚠⚠ 这里的 network:true 是**必需品，不是可选优化**。
@@ -1397,13 +1507,21 @@ app.post('/renew', async (req, res) => {
       });
     }
 
-    // ── ★ v5 席位复核（解绑的执法点）──
+    // ── ★ 席位复核（解绑 + 在线权，**一次读**）──
     // 解绑（/__admin/unbind*）把席位标成 revoked 而不是删掉，正是为了这里能踢人：
     // 老机器手里还握着未过期的 token，不做这一步它就能一直续期下去，「解绑」等于没解 ——
     // 客户把电脑卖掉之后，旧机器照样跑。
-    // ⚠ 只认「确凿的解绑证据」（seatIsRevoked 为真才拒）：redis 抖动或席位缺失时放行。
+    // ⚠ 只认「确凿的证据」（seatVerdict.ok 为真才判）：redis 抖动或席位缺失时放行。
     //   把不确定的情况判成违规，会用一次基础设施抖动误杀全部在线客户。
-    if (await seatIsRevoked(claims.jti, claims.mid)) {
+    // ⚠ 合并成一次读的另一个原因：/renew 每 15 分钟被每个在线窗口各调一次，
+    //   多读一条 redis = 配额直接翻倍（500K/月 是硬天花板）。
+    let verdict = { ok: false, revoked: false, kicked: false, seats: [] };
+    try {
+      verdict = await seatVerdict(claims.jti, claims.mid);
+    } catch (e) {
+      console.warn('[renew] 席位表读取异常，本次不执法（放行）:', e.message);
+    }
+    if (verdict.ok && verdict.revoked) {
       console.log('[renew] ⛔ 拒绝：席位已被解绑 mid=' + String(claims.mid).slice(0, 8) +
         ' jti=' + claims.jti + ' ip=' + ip);
       return res.json({
@@ -1411,6 +1529,33 @@ app.post('/renew', async (req, res) => {
         error: '本机的授权席位已被释放（换机 / 解绑）。请在需要使用的电脑上重新激活；' +
           '若仍在本机使用，请联系管理员。',
       });
+    }
+
+    // ── ★ 在线权（v7 码）：被顶替 ⇒ 权威拒绝；仍在线 ⇒ 更新心跳并踢掉超额席位 ──
+    // 码内 live = 0（全部 v5/v6 老码）⇒ 整段跳过 ⇒ 命令数与改造前逐字一致（2 条）。
+    // live > 0 ⇒ 多一次 stateSet（心跳）⇒ 3 条。
+    const liveMax = Number(claims.live) || 0;
+    if (liveMax > 0 && liveDimOn() && verdict.ok) {
+      try {
+        if (verdict.kicked) {
+          console.log('[renew] ⛔ 拒绝：已被另一端顶替 mid=' + String(claims.mid).slice(0, 8) +
+            ' jti=' + claims.jti + ' live=' + liveMax + ' ip=' + ip);
+          return res.json({
+            ok: false, invalid: true, kicked: true,
+            error: '此激活码同时只允许 ' + liveMax + ' 台设备在线，本机已被另一端顶替。' +
+              '如要在这台设备继续使用，请点「重新激活」（激活码会自动回填）。',
+          });
+        }
+        const nKicked = applyLiveWindow(verdict.seats, claims.mid, liveMax, now);
+        await stateSet(claims.jti, verdict.seats);
+        if (nKicked > 0) {
+          console.log('[renew] ⏫ 在线权抢占：本机续期在线，顶掉 ' + nKicked + ' 台 jti=' +
+            claims.jti + ' live=' + liveMax + ' mid=' + String(claims.mid).slice(0, 8));
+        }
+      } catch (e) {
+        // 授权是主业，在线权是副业：写心跳失败**绝不能**让一次正常续期失败。
+        console.warn('[renew] 在线权心跳写入失败，本次放行:', e.message);
+      }
     }
 
     // ── 登录凭据留存（可选字段；**不是授权判定的一部分**）──
@@ -1525,6 +1670,9 @@ app.post('/renew', async (req, res) => {
       //   「这个 token 属于几号窗口」的判断全部静默失效（无报错、无告警）。
       slot: slot,
       machineCount: Number(claims.machineCount) || 0,
+      // ★ 2026-10-19：续期必须把在线权额度原样传下去（同 slot 的道理）。
+      //   缺了它，第一次续期就把 claims.live 洗成 undefined ⇒ 在线权静默失效。
+      live: liveMax,
       v: 2,
     });
 
@@ -1849,6 +1997,13 @@ function fmtSeat(s) {
     // 否则客户说"我电脑激活不了"时，你看到的只是两串 hex，分不清哪个该解绑。
     plat: seatPlat(s),
     revoked: !!s.revoked,
+    // 在线权（2026-10-19）：被顶替的席位**仍占绑定名额**（不是 revoked），
+    // 所以必须单列出来，否则运维会把它当成「正常在线」。
+    kicked: !!s.kickedAt,
+    kickedAt: s.kickedAt ? new Date(s.kickedAt).toISOString() : null,
+    kickedBy: s.kickedBy || null,
+    // 最后一次「激活 / 续期」心跳时间（live 码才有；老席位为 null）
+    onlineAt: s.beatAt ? new Date(s.beatAt).toISOString() : null,
     firstSeen: s.firstSeen ? new Date(s.firstSeen).toISOString() : null,
     lastSeen: s.lastSeen ? new Date(s.lastSeen).toISOString() : null,
     lastIp: s.lastIp || null,
