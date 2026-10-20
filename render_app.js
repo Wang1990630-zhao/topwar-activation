@@ -2130,6 +2130,47 @@ app.get('/__admin/extend', (req, res) => {
   });
 });
 
+// ── 只读：查一枚码的**生效到期**（含服务端延期）──────────────────────────────
+// 为什么需要它（2026-10-20）：
+//   `keygen_v5.js info <激活码>` 只能读**码内 exp**（签名里写死的那一份）；
+//   而 `_admin.js extend` 写的是 ptp:ext:<jti>，**不改码** ⇒ 延期之后 info 永远显示旧日期，
+//   运维答不出「这枚码现在到底还剩几天」。
+//   本端点把 /verify、/renew 的读端口径原样搬过来：ext 存在即覆盖，否则回落码内 exp。
+//   ⚠ 纯读：extGet 只读 redis / 内存，不写任何 key、不碰席位、不占 slots 额度。
+app.get('/__admin/expire', async (req, res) => {
+  if (rateLimited('admin:' + clientIp(req), 30, 60 * 1000)) {
+    return res.status(429).json({ ok: false, err: '请求过于频繁，请稍后再试' });
+  }
+  if (adminDenied(req, res)) return;
+
+  const jti = normJti((req.query && req.query.jti) || '');
+  if (!jti) {
+    return res.status(400).json({ ok: false, err: 'jti 无效（应为 16 位 hex；可用 keygen_v5.js info <激活码> 查）' });
+  }
+
+  // codeExp 由 CLI 从激活码解析后带上来（服务端不验签、不解析码串 —— 与 /__admin/extend 同口径）
+  const q = Number((req.query && req.query.codeExp) || 0);
+  const codeExp = Number.isFinite(q) && q > 0 ? q : 0;
+  const now = Date.now();
+  const ext = await extGet(jti);         // 0 = 未设过延期
+  const eff = ext > 0 ? ext : codeExp;   // ★ 生效到期：与 /verify、/renew 完全一致
+  const remainMs = eff > 0 ? eff - now : null;
+
+  res.json({
+    ok: true,
+    jti: jti,
+    now: now,
+    codeExp: codeExp || null,
+    ext: ext || null,
+    eff: eff || null,
+    source: ext > 0 ? 'ext' : (codeExp > 0 ? 'codeExp' : 'unknown'),
+    remainMs: remainMs,
+    expireUtc: eff > 0 ? new Date(eff).toISOString() : null,
+    active: eff > 0 ? eff > now : null,
+    stateBackend: STATE_BACKEND,
+  });
+});
+
 app.post('/__admin/extend', async (req, res) => {
   // ★ 限速放在 adminDenied **之前**：这道闸要防的正是「离线暴力试 PIN」，
   //   放在认证之后只剩「防已认证的滥用」，等于没防。
