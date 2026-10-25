@@ -1,22 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.23",
-  "buildDate": "2026-10-19",
+  "version": "1.3.25",
+  "buildDate": "2026-10-25",
   "changelog": [
-    "【优化】夺宝功能",
-    "【优化】藏宝图跨周未领取功能",
-    "【优化】执行记录不显示",
-    "【优化】假面功能领取时间",
-    "【修复】送花功能"
+    "打野页新增【野怪类型】下拉框（白须）：只搜白须并执行打野，复用原有打野流程；白须仅支持单次攻击"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 2383567,
-  "sha256": "8e8898ae949f5d98105d66f93621a54c322239b465885c01ee56a16d17565945",
+  "fileSize": 2420423,
+  "sha256": "dd9b11113dd845eb8828f77c23bab5686ae42af6139083241a969f94d83b018f",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "b2MpFTDqs6GdToZ1Z0rPVApXkyddBJvRnANlmTOg4fDhq1yYs2aqxOIOE3rqycAaQFrKWAB/q1EKjPSqX8ZeAA=="
+  "sig": "wZFGl5bcu414NJg5WUE+5n1V7CCioaFxllgHKwgdZD1WNIyr3KXlqs8aNWFNt5gZzETW1fevunFePPnfyY6dCA=="
 }
