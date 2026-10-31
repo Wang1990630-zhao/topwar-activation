@@ -1,21 +1,20 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.27",
-  "buildDate": "2026-10-26",
+  "version": "1.3.28",
+  "buildDate": "2026-10-31",
   "changelog": [
-    "【新增】战斗标签「补刀」：开关打开后，右键点击玩家基地弹窗内出现【补刀】按钮（默认排在最后），自动只上阵 1 个兵（排除机甲与 103 级兵）、英雄与军阵全部下阵，一键补刀",
-    "【新增】键盘 4 = 补刀；面板补兵下拉框后标注「快攻1/2/3、补刀 ⇔ 键 1/2/3/4」",
-    "【新增】战斗标签「钻石修理」：开关 + 26 档加速选项，一键用钻石立即完成全部伤兵修理，执行记录只显示「消耗 X 钻石修复 N 个兵」",
-    "【修复】联盟【技能捐献】停留在联盟科技页时不再跳过，科技与技能两页都能按当前页推荐项自动捐献"
+    "【新增】新增印石功能：偷钻、封存",
+    "【优化】优化空投领取成瞬发",
+    "【修复】修复假面功能无法领取问题"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 2467704,
-  "sha256": "1db34c3135262b4020fa11a8956c2f38ce8ee84af5c9e0a64a71d45a16333b8a",
+  "fileSize": 2561282,
+  "sha256": "6522b80d8f176b46beb7ef500d820d65d0d9ee8f87a647c2c36c41ac3ba55ec3",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "hI4ez2Lp7pWTbAFkVT1Sbbo7xilPQRcd6EW5S26oHVASAhl+Mnat42B1e9ZHNjywEGec8hpOfRRWnkFJ3GL0DA=="
+  "sig": "qe8r9Ks2WgAzbbZPlBLTaQAt4N4dHEDqGLQ64FnJ5UPC968xCZqr3S3X5jpwa4Q2j/K8j56p+S31eYzlJxuYCA=="
 }
