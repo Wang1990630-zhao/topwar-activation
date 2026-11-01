@@ -1,19 +1,21 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.29",
-  "buildDate": "2026-10-31",
+  "version": "1.3.31",
+  "buildDate": "2026-11-01",
   "changelog": [
-    "【优化】假面迷城宝箱：取消世界地图跳转与镜头移动，全程按 uid 直发领取；同时不再暂停其它功能，可与面板各功能同时运行",
-    "【新增】日常标签「打机甲」：联盟机甲开启后按所选预设队列自动出征，每台只打一次（挂机自动；打排名需自行开技能）"
+    "【修复】修复任务面板【全部启动】按钮点击没反应的问题（上一版函数首句引用未定义变量即抛错，导致全部启动失效）",
+    "【优化】打野白须：自动打当前账号支持的最高等级，失败即停",
+    "【修复】修复白须与普通打野相互冲突的问题",
+    "【优化】优化假面领取规则"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 2551785,
-  "sha256": "a5544ff148536ac776254788567574c6fd7514837ca406dad9e512fa7f9743f2",
+  "fileSize": 2594838,
+  "sha256": "b5c1a810a23b34a4d589d99c7249006b61c0f375429cf57f1b64a9a18d876996",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "xOF7kTBtCf5HVpZZKFkuX/RlY5f9ENeYrWklAuLSEbnGodbrA78MHy6+3dZgRlWgS6RS2R8E1k0oAxUZSQlbBQ=="
+  "sig": "XoLkooGmnHPtmc1hKPXPW84eH2ivFh74H01fGiyLZgkBWGh/QuhYvSl44btskHWO5V+2p1cvkPTYKtVcrjsQCA=="
 }
