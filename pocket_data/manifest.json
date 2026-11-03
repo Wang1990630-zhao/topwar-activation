@@ -1,21 +1,20 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.31",
-  "buildDate": "2026-11-01",
+  "version": "1.3.32",
+  "buildDate": "2026-11-03",
   "changelog": [
-    "【修复】修复任务面板【全部启动】按钮点击没反应的问题（上一版函数首句引用未定义变量即抛错，导致全部启动失效）",
-    "【优化】打野白须：自动打当前账号支持的最高等级，失败即停",
-    "【修复】修复白须与普通打野相互冲突的问题",
-    "【优化】优化假面领取规则"
+    "【新增】印石标签「秘所宝库」：霜之秘所开放瞬间自动抢购，全程协议直发、不用打开游戏面板",
+    "【新增】秘所宝库支持 6 种物品，优先级列表可勾选与拖拽排序（越靠上越先抢，单击置顶）",
+    "【说明】每区每种物品限 1 次、总上限 5 次；某区抢不到自动过滤并继续等下一个区开放，次数用完自动停；点【停止】或取消勾选随时可停"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 2594838,
-  "sha256": "b5c1a810a23b34a4d589d99c7249006b61c0f375429cf57f1b64a9a18d876996",
+  "fileSize": 2643607,
+  "sha256": "834f70cc8517738c2c1d2f6c67a088ebcabf33e447f39b47ec33de6913b915df",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "XoLkooGmnHPtmc1hKPXPW84eH2ivFh74H01fGiyLZgkBWGh/QuhYvSl44btskHWO5V+2p1cvkPTYKtVcrjsQCA=="
+  "sig": "tF5B2kc3cnmxoiMDGaz7pfqlvT1yQ5DFdL106/FrzgqMUodxkR13XHCf78hauOglyx8IcCS7lEMVue4N9LQ0AQ=="
 }
