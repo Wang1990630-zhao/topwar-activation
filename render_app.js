@@ -1053,6 +1053,79 @@ app.get(['/', '/health'], (req, res) => {
 });
 
 // ═══════════════════════════════════════════════════════════
+// 维护模式 —— 主动切换 A/B（2026-11-06）
+//
+// 为什么需要：客户端只在「域名不可达」时才切备用域名。等 A 真把额度耗尽再切，
+//   客户要白等 8 秒超时；这里让 A 主动回 503（几十毫秒），客户端立刻切 B。
+//   客户端侧无需任何改动：503 属于可重试错误（isRetryableErr 只排除 401/403/404）。
+//
+// 存储：Redis key `ptp:maint`，值 = 说明文字。缺失/空 = 正常服务。
+// 缓存：10 秒内存缓存 —— 否则每个 /renew 都要多打一次 Redis。
+// 范围：只拦 /verify、/renew、/payload/*；
+//       /health 与 /__admin/* 必须放行，否则没法监控、也没法恢复。
+// 失败策略：**Redis 读不到时放行**（fail-open）。宁可漏一次维护，
+//   也不要因为 Redis 抖动把全部在线客户打成 503。
+// ═══════════════════════════════════════════════════════════
+
+const MAINT_CACHE_MS = 10 * 1000;
+let _maintCache = { at: 0, v: null };
+let _memMaint = null;   // memory 后端（本地自测用；生产恒走 redis）
+
+async function maintGet(force) {
+  if (!force && Date.now() - _maintCache.at < MAINT_CACHE_MS) return _maintCache.v;
+  let v = null;
+  if (STATE_BACKEND === 'redis') {
+    try {
+      const r = await fetch(UPSTASH_URL + '/get/' + encodeURIComponent('ptp:maint'), {
+        headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN },
+      });
+      const j = await r.json();
+      if (j && typeof j.result === 'string' && j.result) v = j.result;
+    } catch (e) {
+      console.warn('[maint] redis get 失败，按正常放行:', e.message);
+      v = null;
+    }
+  } else {
+    v = _memMaint;
+  }
+  _maintCache = { at: Date.now(), v: v };
+  return v;
+}
+
+async function maintSet(note) {
+  if (STATE_BACKEND !== 'redis') {
+    _memMaint = note || null;
+    _maintCache = { at: Date.now(), v: note || null };
+    return true;
+  }
+  try {
+    const url = note
+      ? UPSTASH_URL + '/set/' + encodeURIComponent('ptp:maint') + '/' + encodeURIComponent(note)
+      : UPSTASH_URL + '/del/' + encodeURIComponent('ptp:maint');
+    await fetch(url, { headers: { Authorization: 'Bearer ' + UPSTASH_TOKEN } });
+    _maintCache = { at: Date.now(), v: note || null };
+    return true;
+  } catch (e) {
+    console.warn('[maint] redis set 失败:', e.message);
+    return false;
+  }
+}
+
+const MAINT_PATHS = ['/verify', '/renew', '/payload/manifest', '/payload/enc'];
+app.use(async (req, res, next) => {
+  if (MAINT_PATHS.indexOf(req.path) < 0) return next();
+  const note = await maintGet();
+  if (!note) return next();
+  res.setHeader('Retry-After', '60');
+  return res.status(503).json({
+    ok: false,
+    maintenance: true,
+    error: 'maintenance_mode',
+    note: note,
+  });
+});
+
+// ═══════════════════════════════════════════════════════════
 // POST /verify — 激活码校验 + 签发授权 token（★ v5：机器席位制）
 //
 // 入参：{ mid: string, code: string, slot?: number, uid?: string, plat?: 'exe'|'apk' }
@@ -1870,6 +1943,27 @@ function adminDenied(req, res) {
   }
   return false;
 }
+
+// ── 维护模式开关（主动切换 A/B 用）──
+// GET  查当前状态；POST { on:true|false, note:"原因" } 设置 / 清除。
+// 生效是**秒级**（10 秒内存缓存），不需要重新部署 —— 这正是它相对「暂停服务」的价值：
+//   客户收到 503 立刻切备用域名，而不是干等 8 秒超时。
+app.get('/__admin/maintenance', async (req, res) => {
+  if (adminDenied(req, res)) return;
+  const note = await maintGet(true);
+  res.json({ ok: true, on: !!note, note: note || null, host: req.headers.host || '', bootedAt: BOOTED_AT });
+});
+
+app.post('/__admin/maintenance', async (req, res) => {
+  if (adminDenied(req, res)) return;
+  const on = !!(req.body && req.body.on);
+  const raw = (req.body && req.body.note) ? String(req.body.note) : '';
+  const note = on ? (raw.trim().slice(0, 200) || 'maintenance') : null;
+  const done = await maintSet(note);
+  if (!done) return res.status(503).json({ ok: false, err: 'redis unavailable（维护标志没写进去）' });
+  console.log('[maint] ' + (on ? '进入维护' : '解除维护') + ' note=' + (note || '-') + ' by ' + clientIp(req));
+  res.json({ ok: true, on: on, note: note, host: req.headers.host || '' });
+});
 
 app.post('/__admin/set-manifest', (req, res) => {
   if (adminDenied(req, res)) return;
