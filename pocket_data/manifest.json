@@ -1,24 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.36",
-  "buildDate": "2026-11-05",
+  "version": "1.3.37",
+  "buildDate": "2026-11-06",
   "changelog": [
-    "【修复】修复集结跟车偶发「看着在跑却一辆不跟」的问题：跟车超时未回包、同一目标反复失败、长时间运行后停止跟车等情况一并处理，不再需要重启脚本才能恢复",
-    "【修复】修复重装母舰活动报错、发 0 队、不领取的问题：活动 id 改为按当期动态识别（每期活动 id 都会变化）",
-    "【修复】修复雷达互助偶发不执行的问题，并新增随机调度：每 60–90 分钟随机执行一次，当轮未完成则持续循环直到完成",
-    "【优化】「技能捐献」更名为「联盟捐献」，并新增每 2–3 小时随机执行一次",
-    "【优化】「领取悬赏」移到「免费领取」之后，不再单独占一行",
-    "【新增】「生产材料」新增每 7–8 小时随机执行一次，按原有默认逻辑完成领取与生产",
-    "【新增】「英雄招募」自动领取每日免费额度，涵盖【普通招募】与【技能研究】"
+    "【优化】功能逻辑优化"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 2680215,
-  "sha256": "c2f92551ad97e5f82ab96474e13b0e6044a1c4fae016d6823cf860bc80b8a051",
+  "fileSize": 2683722,
+  "sha256": "2931d3217b76adef0f2e3ed1e2d7a8b2ac933c2c20ad1eca0dfe6333b2c965c1",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "bA3poZkYfS1rB048pXdIS3i9edNIqhIoHe7FXbqjn7q8HFie7XzDk31gYaOzcsm6HbJ887B4FM59+U+ZtOGNBw=="
+  "sig": "tr8KGG8lpE5LH2OsMwnGjPrRoy21DtL+KrN8p4oi7k7+OHNNTX1UU+IeEKZknrWK9317aYVeOvH7aeDlSSMfBQ=="
 }
