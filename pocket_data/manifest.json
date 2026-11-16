@@ -1,18 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.42",
-  "buildDate": "2026-11-12",
+  "version": "1.3.43",
+  "buildDate": "2026-11-16",
   "changelog": [
-    "【优化】任务面板整改与部分功能排版优化"
+    "【修复】修复 bug 及优化"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 2922750,
-  "sha256": "61dd3cefda4a58eb38e2351dc5c5eeb29b53fa6d4bc637b4156d850f5367f9ab",
+  "fileSize": 3019290,
+  "sha256": "2539604d5704a7cc715024169228ed9053ae6430c7756f8780f48d3de62cd468",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "HrxBCSM8il4RnHWWjFVjxKZne/qgtWY1w9mSsU48yb/11knF/BAwt+Klb3NQxuhRyZIjhuwCsW+Wkaq6LXm+BQ=="
+  "sig": "pFER95p7dvh5vLYN2yRRhvVDMOjfUS9J/3cpfYdlSdAWe/heuPfn1O8Olm9Uw//oCQ0e+hZpadlAgw1Q1X93CQ=="
 }
