@@ -1,19 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.52",
-  "buildDate": "2026-11-21",
+  "version": "1.3.53",
+  "buildDate": "2026-11-22",
   "changelog": [
-    "【优化】活动页【异兽繁殖】：申请流程收尾统一关闭弹窗，开窗前增加状态预检，避免弹窗残留遮挡后续操作",
-    "【修复】异兽申请与「分享到联盟」解耦：未填 UID 时不再误触分享流程；全点停止后排队中的启动波与异兽申请不再复活"
+    "新增夺宝支持所有人申请和分享，修复战争之源、联盟捐献、秘密武器bug"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 3379155,
-  "sha256": "544361c0b032031ee8a47c7e14e0207f5038ffd451d8cfb81e18770cce8a5c75",
+  "fileSize": 3435354,
+  "sha256": "cfc8d6e6508b8db21d9cdb4686effce828cbd777b6c2ef74268f9ef9d2973054",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "V4m8xS23EVxGSPms0YXDNRmm1LsK6nPieTHwUXn7qJ+ObjtoE/AovmERhMfMxQELHhSk02YH35QSWHrxcJmDCw=="
+  "sig": "8U76+H0Co6mcIUJ/h7oTkrVtG6GVietEvylBZ1V60h0TmKvY7sKwdTU5+YOYCXfAf/GjeZG0OwWTE0xmJ4X5BQ=="
 }
