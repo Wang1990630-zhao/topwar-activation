@@ -1,16 +1,15 @@
 {
   "format": "PTP-APP-1",
   "kind": "app",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "buildDate": "2026-11-28",
   "keyId": "k6f0e7d",
-  "fileSize": 74927041,
-  "sha256": "1ef793765fbd00f7a41e0456e5b68ca68a661472b146cca298b51cb1219543b3",
-  "sig": "75ijjfyqtXBHvX6TfZtr5Hl6AXs7QtFVVT7pyjbux1rIzs1YCJyVjIAh5yatsiocQCZWOTtTij1hXrge/L7WCw==",
+  "fileSize": 74926940,
+  "sha256": "6fe06bf3db87191b0bf02ea72a746819cbc11292bf3fa4e00c246a49b4811609",
+  "sig": "e2s2zhzBZ5ltVkbc9D4Q3HlTJagFmq9ANCloCR94U+9xphHMycvK+V2RCvBEu8uECk+VXFS1bAv7JlO/PLx5Cg==",
   "changelog": [
+    "修复界面看不到外壳更新",
     "发行版环境变量硬化",
-    "更新残留自动清理",
-    "隐藏默认菜单栏",
-    "界面显示双版本号"
+    "更新残留清理"
   ]
 }
