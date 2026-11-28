@@ -2,12 +2,13 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.3.61",
+  "version": "1.3.64",
   "buildDate": "2026-11-27",
   "changelog": [
-    "优化夺宝科技使用",
-    "新增申请玩家支持添加好友、昵称",
-    "修复固定人员不满员不发车问题"
+    "雷达互助：修正队列归属与兵力占用识别，不再把其它队列在外的兵算到所选队列",
+    "雷达互助：缺少战阵或机甲时照常派发，仅在预设英雄不在家时等待归队",
+    "雷达互助：战阵、机甲、兵力与行军位改为状态观察项，队列状态显示真实缺项",
+    "雷达互助：电脑版雷达功能及全部优化同步到 V15"
   ],
   "fileSize": 467980
 };
@@ -154,6 +155,12 @@ const ADMIN_PIN = process.env.ADMIN_PIN || '';
 const PAYLOAD_DIR = path.resolve(process.env.PAYLOAD_DIR || path.join(__dirname, 'pocket_data'));
 const PAYLOAD_MANIFEST_FILE = path.join(PAYLOAD_DIR, 'manifest.json');
 const PAYLOAD_ENC_FILE = path.join(PAYLOAD_DIR, 'code.enc');
+// 0.5.1：外壳（控制台 EXE）自更新 —— 与载荷同一套 Ed25519 清单签名。
+//   exe 约 71MB，放 pocket_data/app/，客户端按需下载（不进安装包）。
+//   manifest 由作者侧 `_mk_app_manifest.js` 生成并签名，服务端只做分发（服务端无私钥）。
+const APP_DIR = path.join(PAYLOAD_DIR, 'app');
+const APP_MANIFEST_FILE = path.join(APP_DIR, 'app-manifest.json');
+const APP_EXE_FILE = path.join(APP_DIR, 'PTP-Console.exe');
 
 // ── 载荷端点是否要求 Bearer token（默认关）──
 // 设 PAYLOAD_TOKEN_GATE=1 后，/payload/* 需要带 Authorization: Bearer <授权 token>，
@@ -1919,6 +1926,52 @@ app.get('/payload/enc', async (req, res) => {
   res.set('Content-Type', 'application/octet-stream');
   res.set('Content-Length', String(buf.length));
   res.send(buf);
+});
+
+// ── 外壳（控制台 EXE）自更新 ────────────────────────────────
+// 清单公开：只有版本/大小/sha256/签名，没有业务数据；客户端验签后才采信。
+// 本体走与 /payload/enc 同一道 token 门禁（未授权不给下载 71MB 的可执行文件）。
+app.get('/payload/app-manifest', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  let buf;
+  try {
+    buf = fs.readFileSync(APP_MANIFEST_FILE);
+  } catch (e) {
+    return res.status(404).json({
+      ok: false, error: 'app_manifest_unavailable', dir: APP_DIR,
+      hint: '把 _mk_app_manifest.js 生成的 app-manifest.json + PTP-Console.exe 放到该目录',
+    });
+  }
+  res.set('Content-Type', 'application/json; charset=utf-8');
+  res.send(buf);
+});
+
+app.get('/payload/app', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!(await payloadGatePass(req, res))) return;
+
+  let st;
+  try {
+    st = fs.statSync(APP_EXE_FILE);
+    if (!st.isFile() || st.size < 1024 * 1024) throw new Error('size suspicious');
+  } catch (e) {
+    return res.status(404).json({
+      ok: false, error: 'app_exe_unavailable', dir: APP_DIR,
+      hint: '把 PTP-Console.exe 放到该目录并提交部署',
+    });
+  }
+  // sendFile 自带 Range/ETag：71MB 断点续传不必自己写
+  res.sendFile(APP_EXE_FILE, {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': 'attachment; filename="PTP-Console.exe"',
+    },
+  }, err => {
+    if (err && !res.headersSent) {
+      console.error('[app] 分发失败：' + (err.message || err));
+      try { res.status(500).json({ ok: false, error: 'app_send_failed' }); } catch (e) {}
+    }
+  });
 });
 
 // ═══════════════════════════════════════════════════════════
