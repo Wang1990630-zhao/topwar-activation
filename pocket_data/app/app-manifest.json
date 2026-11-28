@@ -1,13 +1,13 @@
 {
   "format": "PTP-APP-1",
   "kind": "app",
-  "version": "0.5.7",
+  "version": "0.5.9",
   "buildDate": "2026-11-28",
   "keyId": "k6f0e7d",
-  "fileSize": 74927301,
-  "sha256": "8a4a9bd46c742bbb8cd017fa08f5ac5dc82ab9bffb521ac5cfb2e8f2acc61131",
-  "sig": "bwS8aVdo2uUWDAl/iO2LF6DvcWGyqJTRN4ZSQ7AqaRxRIEItk4P9H53h+LtSQ8HOMe7DBclDbwyJaQlEj+8hDA==",
+  "fileSize": 74927267,
+  "sha256": "06d878ae8386db5cad731d9162e4dec9736d2c5f3e505fa5b32f5aa3ddceb6ee",
+  "sig": "sVDh8SKtlIBOguGIkKJcv5V259ZhJrbxJjUXCWTYQsnL2KLFr45xkeiotThvTl4VQNT8/MeS85tq4OuwEP+GDA==",
   "changelog": [
-    "灰度验证（内容同 0.5.6）"
+    "灰度验证（内容同 0.5.8）"
   ]
 }
