@@ -1,17 +1,17 @@
 {
   "format": "PTP-APP-1",
   "kind": "app",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "buildDate": "2026-11-28",
   "keyId": "k6f0e7d",
-  "fileSize": 74927267,
-  "sha256": "06d878ae8386db5cad731d9162e4dec9736d2c5f3e505fa5b32f5aa3ddceb6ee",
-  "sig": "73wUTq9z+XVhOgD7zgOCM54EUNmcBpe6TK6hvcU8V+7fR+1/HlhfRZ416ftPRDmgWrDIaLrC/4zxqVh5xY9tDQ==",
+  "fileSize": 74928815,
+  "sha256": "97e38cd9ec5f568c1a599b6ffd36fed501304937df0c402607149b3f0e1834dd",
+  "sig": "+yidhn3EBFnSwVS2yEoDfGJHbE3CcLWdXYqP+G3Hzc6BMpiNtPJcgg+oTfIR9hs/h/10OIf7NqHlRN42Gs8oDw==",
   "changelog": [
+    "外壳下载支持断点续传",
+    "下载进度实时显示",
+    "超时放宽到30分钟",
     "发行版环境变量硬化",
-    "外壳自更新",
-    "更新残留清理",
-    "隐藏菜单栏",
-    "双版本号"
+    "更新残留清理"
   ]
 }
