@@ -1017,12 +1017,28 @@ app.get(['/', '/health'], (req, res) => {
   // 机器席位统计（只读）—— memory 后端直接遍历；redis 后端走 5 分钟缓存 + 后台刷新。
   // 席位按 jti 分散存储，全扫成本高（Upstash 是按 key 取），所以这里绝不让 /health
   // 因为统计而变慢；首次调用可能返回 null（缓存未热），属正常。
+  // 2026-11-29：统计仍在这里触发（公开访问也维持缓存热度），但**只有 admin 视图会返回数字**。
   const stat = seatStatCached();
 
-  res.json({
+  // ── 公开面（Render healthCheckPath:/health、客户端探测、外部监控）──
+  // 只回答「服务活着 + 载荷版本」。⚠️ 不要往这里加任何商业 / 配置字段：
+  // 此前 boundMachines=100 / boundCodes=78 是无鉴权公开的 ⇒ 等于把「一共卖了多少套」挂在网上。
+  const base = {
     ok: true,
     service: 'topwar-activation',
     version: _MANIFEST.version,
+    t: Date.now(),
+  };
+
+  // ── 运维视图：带正确 x-admin-pin 才给（与 /__admin/* 同一套 PIN）──
+  // 刻意**不用** adminDenied()：它校验失败会回 401/403，而 Render 拿 /health 当健康检查，
+  // 401 会被判成「服务不健康」并重启。这里 pin 不对 = 普通访客，静默降级成 base。
+  // 只认 header、不认 query：`?pin=` 会进 Render 访问日志，等于没藏。
+  // ADMIN_PIN 未配置时 ⇒ 永远只有 base（fail-closed，不会「没配 PIN 反而全公开」）。
+  const isAdmin = !!ADMIN_PIN && req.headers['x-admin-pin'] === ADMIN_PIN;
+  if (!isAdmin) return res.json(base);
+
+  res.json(Object.assign(base, {
     secretConfigured: !!SHARED_SECRET,
     // ★ v5：授权模型标识 + 席位统计（远程确认改造是否生效）
     authModel: 'v5-machine-seats',
@@ -1032,8 +1048,7 @@ app.get(['/', '/health'], (req, res) => {
     boundCodes: stat ? stat.codes : null,
     bootedAt: BOOTED_AT,
     // ── 防护状态（2026-09-16 新增）──
-    // 放在 /health 里是为了「不用 ADMIN_PIN 也能远程确认配置是否生效」：
-    // 部署完 curl 一下就知道门禁开没开、封了几台机器，不必去翻 Render 日志。
+    // 放在 admin 视图里是为了「不用翻 Render 日志也能远程确认配置是否生效」。
     // 只报数量不报具体 mid/uid —— 数量不敏感，名单才敏感。
     payloadGate: PAYLOAD_TOKEN_GATE ? 'on' : 'off',
     bannedMidCount: BLACKLIST_MIDS.length + runtimeBannedMids.size,
@@ -1045,14 +1060,11 @@ app.get(['/', '/health'], (req, res) => {
     // 「有限额却未上报槽位」是否收紧（2026-09-24 安全加固）。远程确认用，不必翻日志。
     slotStrict: SLOT_STRICT ? 'on' : 'off',
     // 在线权（每端同时几台在线）是否执法（2026-10-17）。
-    // 默认 off ⇒ 行为与本改造前完全一致；字段存在是为了**远程确认到底开没开**，
-    // 不用去翻 Render 环境变量或日志。
     liveDim: liveDimOn() ? 'on' : 'off',
-    // ★ 端维度席位（2026-09-26 新增，远程确认这个改造到底部署了没有）：
-    //   'mid+plat' = 席位按「机器 + 端」分组，machines 的语义 = **每个端各**最多 N 台
-    //   ⇒ machines=1 即「1 台电脑 + 1 部手机」。**字段缺失 = 改造前的旧代码**（只按 mid 算）。
+    // ★ 端维度席位：'mid+plat' = 席位按「机器 + 端」分组，machines = 每个端各最多 N 台。
+    // 字段缺失 = 改造前的旧代码（只按 mid 算）。
     seatDim: 'mid+plat',
-  });
+  }));
 });
 
 // ═══════════════════════════════════════════════════════════
