@@ -1,20 +1,21 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.61",
-  "buildDate": "2026-11-27",
+  "version": "1.3.69",
+  "buildDate": "2026-11-29",
   "changelog": [
-    "优化夺宝科技使用",
-    "新增申请玩家支持添加好友、昵称",
-    "修复固定人员不满员不发车问题"
+    "优化执行记录显示",
+    "新增记录面板",
+    "新增夺宝队伍分享间隔输入框",
+    "修复bug"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 3667347,
-  "sha256": "8fff83896b390eef98de4012c99c614adac5f5464ad3eed31436466450c95f5c",
+  "fileSize": 3742440,
+  "sha256": "19ad60b66c9b4bcb48d44d7cc02a56443c46218e259b5d039137e6a360363669",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "LKvSvM1Ao3eVLWVihfdRV9GXRx7xVk+C8vcgHGPrvbaivHDopLIsHimB8QIN4ngay4XHqCbx8r4vMIVonOj7AA=="
+  "sig": "9kiVL9PEWhdWABxLaoNK5cKjFQ9WiISOUMg1ItalePOG/P6MrsBxOdlGuqK445cpwntP8/jSHPjEcENValtKDw=="
 }
