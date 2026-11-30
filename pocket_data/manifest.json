@@ -1,21 +1,20 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.69",
-  "buildDate": "2026-11-29",
+  "version": "1.3.72",
+  "buildDate": "2026-11-30",
   "changelog": [
-    "优化执行记录显示",
-    "新增记录面板",
-    "新增夺宝队伍分享间隔输入框",
-    "修复bug"
+    "执行记录刷新改为合并渲染，多任务同时运行时画面更顺",
+    "执行记录保留条数调整为 100 条，降低长时间挂机的内存占用",
+    "画面渲染异常时给出提示，并说明任务仍在后台正常运行"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 3742440,
-  "sha256": "19ad60b66c9b4bcb48d44d7cc02a56443c46218e259b5d039137e6a360363669",
+  "fileSize": 2355167,
+  "sha256": "84d0040cd1d452850b28049bb6bfccbbdc4dbef2fdabd25dbf5c196424cf85b6",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "9kiVL9PEWhdWABxLaoNK5cKjFQ9WiISOUMg1ItalePOG/P6MrsBxOdlGuqK445cpwntP8/jSHPjEcENValtKDw=="
+  "sig": "EUdgw2zeYH7mpAGxrLzPEjYQ+cAGhaJLbAwxxToWK4ifX7Z9LDEEfAjtJu6x4ok3Rb3J75CrnnBg35UKpzU7Bw=="
 }
