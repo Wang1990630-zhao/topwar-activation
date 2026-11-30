@@ -19,6 +19,49 @@ const _MANIFEST = {
 // 被发版.bat 第 2 步「用本文件覆盖仓库副本」抹掉过一次。此处为单一真源。
 const BOOTED_AT = new Date().toISOString();
 
+// ═══ B 备服务状态自检（2026-11-30）═══
+// 为什么需要：B 是「A 额度耗尽/异常时的接管方」。但它长期无流量会被 Render 休眠，
+//  休眠期间 GitHub 部署凭据会过期，2026-11-30 因此卡了 33 小时没人发现
+//  （B 停在 1.3.69，A 已是 1.3.72）。
+// 设计取舍（德哥定）：**不常驻保活**（不烧 B 的免费实例小时），
+//  只在 A 自身启动后探一次 B，把结果挂到 admin /health ⇒ 随时可问「B 能不能顶上」。
+//   B 若在休眠，这一探会把它冷启动（30~50s）⇒ 超时给 60s、只探一次、失败不重试。
+const BACKUP_BASE = 'https://topwar-activation-b.onrender.com';
+const BACKUP_TIMEOUT_MS = 60000;
+let BACKUP_STATUS = { checkedAt: null, ok: null, version: null, match: null, err: 'not-probed-yet' };
+
+function probeBackupOnce() {
+  const at = new Date().toISOString();
+  let done = false;
+  const settle = (v) => { if (!done) { done = true; BACKUP_STATUS = v; } };
+  try {
+    const req = https.get(BACKUP_BASE + '/payload/manifest', { timeout: BACKUP_TIMEOUT_MS }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          return settle({ checkedAt: at, ok: false, version: null, match: false, err: 'http ' + res.statusCode });
+        }
+        try {
+          const v = JSON.parse(Buffer.concat(chunks).toString('utf8')).version || null;
+          settle({ checkedAt: at, ok: !!v, version: v, match: v === _MANIFEST.version, err: v ? null : 'no version' });
+        } catch (e) {
+          settle({ checkedAt: at, ok: false, version: null, match: false, err: 'bad json' });
+        }
+      });
+    });
+    req.on('timeout', () => {
+      req.destroy();
+      settle({ checkedAt: at, ok: false, version: null, match: false, err: 'timeout 60s（可能仍在冷启动）' });
+    });
+    req.on('error', (e) => {
+      settle({ checkedAt: at, ok: false, version: null, match: false, err: String(e && e.message || e) });
+    });
+  } catch (e) {
+    settle({ checkedAt: at, ok: false, version: null, match: false, err: String(e && e.message || e) });
+  }
+}
+
 
 
 
@@ -56,6 +99,7 @@ const express = require('express');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
+const https = require('node:https');
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
@@ -1054,6 +1098,9 @@ app.get(['/', '/health'], (req, res) => {
     bannedUidCount: BLACKLIST_UIDS.length,
     bannedCodeCount: BLACKLIST.length,
     minPayloadVersion: MIN_PAYLOAD_VERSION || null,
+    // ★ 2026-11-30：B 备服务自检结果 —— 回答「A 挂了 B 能不能顶上、版本是否同步」。
+    //   match=false 就是 2026-11-30 那次事故的指标（B 落后 3 个版本却无人知晓）。
+    backup: BACKUP_STATUS,
     // 窗口额度：客户端槽位号上限（= 客户端 slot-lock 的 DEFAULT_MAX_SLOTS）
     slotMax: SLOT_MAX,
     // 「有限额却未上报槽位」是否收紧（2026-09-24 安全加固）。远程确认用，不必翻日志。
@@ -2984,4 +3031,10 @@ app.use((req, res) => {
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`[topwar-activation] listening on :${PORT}`);
+  // ★ 2026-11-30：启动 20 秒后自检一次 B（避开自身启动高峰）。
+  //   只探一次、失败不重试 —— 目的是「知道 B 状态」，不是保温。
+  setTimeout(() => {
+    console.log('[backup] 开始自检 B 备服务：' + BACKUP_BASE);
+    probeBackupOnce();
+  }, 20000).unref();
 });
