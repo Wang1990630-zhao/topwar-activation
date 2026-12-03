@@ -3020,6 +3020,59 @@ app.post('/api/queue-power/list', async (req, res) => {
   }
 });
 
+// 正式端点 ③：POST { sid } → { ok, sid, total, withBattles, list }（2026-12-03 新增，方案 A）
+// 与 /list 的区别：**带 battles**（队列战力表要的就是它），且**只传有战报的成员**（没人看的空记录不占带宽）。
+// 用途：客户端一次把整服的队列战力取回本地（30 分钟有效）⇒ 之后本服任何人 0 请求、点开即出。
+//   没有这个端点时，同一服每换一个人都要再来一次单条往返（真机实测 0.4~1.7s）。
+// 体积：496 人的服 ≈ 1/4 有战报 ⇒ 未压缩 ~100~150KB，Render 边缘 br 后 ~10~15KB（与 /list 同量级）。
+// 缓存：序列化结果按 sid 存一份，命中时连 JSON.stringify 都不做；TTL 与 _QZ_TTL 同源。
+const _QZ_DUMP_TTL = _QZ_TTL;
+const _qzDumpCache = new Map();   // sid -> { at, body }
+// 表格 11 列要的字段（对齐客户端 __qzShowMember 的取值）
+const _QZ_BATTLE_FIELDS = ['army', 'maxBattlePower', 'maxArmyNum', 'heros', 'hpPower', 'attackPower',
+  'damageIncrease', 'damageReduction', 'defend', 'isAk', 'updateTime'];
+
+function _qzDumpSlim(m) {
+  const bs = (m && Array.isArray(m.battles)) ? m.battles : [];
+  if (!bs.length) return null;                     // 无战报 ⇒ 不传（表格本来就显示「无队列记录」）
+  const battles = [];
+  for (const b of bs) {
+    if (!b) continue;
+    const o = {};
+    for (const k of _QZ_BATTLE_FIELDS) if (b[k] !== undefined) o[k] = b[k];
+    battles.push(o);
+  }
+  return { uid: m.uid, name: m.name, updateTime: m.updateTime, battles: battles };
+}
+
+app.post('/api/queue-power/dump', async (req, res) => {
+  if (_qzGuard(req, res)) return;
+  const sid = String((req.body || {}).sid || '').trim();
+  if (!/^[0-9]{1,20}$/.test(sid)) {
+    return res.status(400).json({ ok: false, error: 'sid must be digits' });
+  }
+  try {
+    const hit = _qzDumpCache.get(sid);
+    if (hit && (Date.now() - hit.at) < _QZ_DUMP_TTL) {
+      res.set('Content-Type', 'application/json; charset=utf-8');
+      return res.send(hit.body);
+    }
+    const list = await _qzPullServer(sid);
+    const out = [];
+    for (const m of list) { const o = _qzDumpSlim(m); if (o) out.push(o); }
+    const body = JSON.stringify({ ok: true, sid: sid, total: list.length, withBattles: out.length, list: out });
+    if (_qzDumpCache.has(sid)) _qzDumpCache.delete(sid);   // 刷新使用序
+    _qzDumpCache.set(sid, { at: Date.now(), body: body });
+    while (_qzDumpCache.size > _QZ_SIDS_MAX) _qzDumpCache.delete(_qzDumpCache.keys().next().value);
+    console.log('[qz] dump serverId=' + sid + ' → ' + out.length + '/' + list.length + ' 人有战报, ' + body.length + 'B');
+    res.set('Content-Type', 'application/json; charset=utf-8');
+    return res.send(body);
+  } catch (e) {
+    console.error('[qz] dump failed:', (e && e.message) || e);
+    return res.status(502).json({ ok: false, error: String((e && e.message) || e) });
+  }
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
