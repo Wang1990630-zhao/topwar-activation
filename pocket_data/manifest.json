@@ -1,22 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.82",
+  "version": "1.3.83",
   "buildDate": "2026-12-05",
   "changelog": [
-    "优化集结页面功能",
-    "优化定时按钮功能",
-    "优化战斗页面功能",
-    "优化打野页面功能",
-    "新增设置快捷键功能"
+    "修复快攻在无双中使用不了问题"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 4245520,
-  "sha256": "d2e73da9226a640e809915daee5c0db332d2cb6144a51f1002e682c7ae51d1c3",
+  "fileSize": 4250585,
+  "sha256": "56850af24424dfaa63d542eb8f1a8e0f0dfe19aa6a754c5a7cf56f9ca1188418",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "Ek8n7Wm++TJG5iqAxG8WTdclyXL6lykeS46QlpICcoa5e6JADwk2woacGscrX7v57gNYhHQYIaxB5RJhJgnpBw=="
+  "sig": "YzV3GJxDF7p9Wa5leImqV7Wk94+uzof48FNUZTqcvLFRxUTlXObnI3nHQyyhwPcW5S9P6TojPP+COv2274NLDw=="
 }
