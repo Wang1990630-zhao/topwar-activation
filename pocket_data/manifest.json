@@ -1,18 +1,22 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.75",
-  "buildDate": "2026-11-30",
+  "version": "1.3.82",
+  "buildDate": "2026-12-05",
   "changelog": [
-    "优化集结跟车长时间运行的稳定性，修复运行一段时间后游戏卡顿的问题"
+    "优化集结页面功能",
+    "优化定时按钮功能",
+    "优化战斗页面功能",
+    "优化打野页面功能",
+    "新增设置快捷键功能"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 3708105,
-  "sha256": "e1d4502d77fd1c4ec1ba7ad51b641bf62f187ece55cdef19e1c9a693fee6e2d0",
+  "fileSize": 4245520,
+  "sha256": "d2e73da9226a640e809915daee5c0db332d2cb6144a51f1002e682c7ae51d1c3",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "S69TjFx6v69XJ/dISApTb2r7KmJnO8yAk2Ty0OgcCbDvw1c1UjXCGoUZ5v3RG4G2jzHZbjwqVdYTCZyB6S8tDQ=="
+  "sig": "Ek8n7Wm++TJG5iqAxG8WTdclyXL6lykeS46QlpICcoa5e6JADwk2woacGscrX7v57gNYhHQYIaxB5RJhJgnpBw=="
 }
