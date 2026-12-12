@@ -1,18 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.94",
-  "buildDate": "2026-12-10",
+  "version": "1.3.95",
+  "buildDate": "2026-12-12",
   "changelog": [
-    "修复：集结跟车读取组件在切场景后节点失效却永不重建（旧实现只看引用、不看是否有效），导致集结列表永久冻结在旧快照；现改为失效即重建，并为孤立组件补 UI 占位让刷新流程完整执行"
+    "修复：追踪基地功能防封问题"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 4374931,
-  "sha256": "f968fb908906ce1878be8ede4cda3caebc04ad70d5c9140043c11bf37db7284a",
+  "fileSize": 4363241,
+  "sha256": "e71746eed4621bb28a63d038935acbf0be5c26388d0cdcac5129ba40df903566",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "O+gLdZhpCPeAxGp9Yx8mksEqJE+BS8mTLsLTTHhoq5Hilhc4VqiTY0apIFUwiSTOItzCfESX6pp6rmGonlk7Bg=="
+  "sig": "IIt/Smbjvy7+4bL/UkiLV0nlS5lEthMS+1hyWb1JbMyJRQVcMtodJtY1NwHAEkIT/LCnLeXt8v7K7UYJmz41Cg=="
 }
