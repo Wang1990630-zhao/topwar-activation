@@ -12,7 +12,6 @@
     "优化：跟车执行记录精简显示",
     "优化：夺宝页启动与自动修理",
     "优化：卡兹自动报错提示与执行",
-    "优化：日常任务启动错开排队",
     "优化：采集报错提示与技能等级显示",
     "优化：一键购物套装领取自动检测"
   ],
@@ -21,9 +20,9 @@
     "apk"
   ],
   "fileSize": 4915481,
-  "sha256": "e82d30ca09344952da5ffbf88491d2729cf72978337f72f464c986eda39bbe05",
+  "sha256": "7e089af358662d4c2ee08d3cac77934817665f6b7ca7437bb4438dab8ace6841",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "aSqqN9kQITmEpY5Y+Hq2KYW0mBQEbBtQh7QQ1pgPofy2oYEfLOE+GOrI/iKSAr2ueJ/miBmiWnJWFTUMh1K0BQ=="
+  "sig": "Dg2qkkP7OnPnmsJTxgK+AqwAh9QnD501FWzkQfa2X5kSdH/PtAKiAcKKOwJbMR2UyNRvvOi1jdju98DuWZF+DA=="
 }
