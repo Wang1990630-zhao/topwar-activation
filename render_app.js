@@ -3083,6 +3083,35 @@ app.post('/api/queue-power/dump', async (req, res) => {
   }
 });
 
+// ── 客户零操作体检结果自动上报（2026-12-27，小米手机假面取坐标排查）──
+// 体检 APK 打开即自动跑完，结果 POST 到这里；客户无需复制或转发。
+// 只收文本报告、内存环形缓冲最近 100 条 + 控制台日志，不碰激活/授权域。
+const _ND_REPORTS = [];
+const _ND_HITS = new Map();   // ip -> { at, n }，60 秒窗口每 IP ≤ 10 次
+app.post('/api/netdoctor-report', (req, res) => {
+  const ip = clientIp(req);
+  const now = Date.now();
+  const h = _ND_HITS.get(ip);
+  if (h && now - h.at < 60000 && h.n >= 10) {
+    return res.status(429).json({ ok: false, error: 'too many reports' });
+  }
+  _ND_HITS.set(ip, { at: now, n: h && now - h.at < 60000 ? h.n + 1 : 1 });
+  const raw = (req.body && typeof req.body.report === 'string') ? req.body.report : '';
+  if (!raw.trim() || raw.length > 12000) {
+    return res.status(400).json({ ok: false, error: 'report required (<=12000 chars)' });
+  }
+  const rec = { at: new Date(now).toISOString(), ip: ip, report: raw };
+  _ND_REPORTS.push(rec);
+  if (_ND_REPORTS.length > 100) _ND_REPORTS.shift();
+  console.log('[netdoctor] report from ' + ip + ' at ' + rec.at + '\n' + raw);
+  return res.json({ ok: true, count: _ND_REPORTS.length });
+});
+
+app.get('/api/netdoctor-report/list', (req, res) => {
+  if (adminDenied(req, res)) return;
+  return res.json({ ok: true, total: _ND_REPORTS.length, list: _ND_REPORTS });
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
