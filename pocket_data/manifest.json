@@ -1,28 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.141",
-  "buildDate": "2026-12-26",
+  "version": "1.3.143",
+  "buildDate": "2026-12-27",
   "changelog": [
-    "新增：活动页【深海】",
-    "新增：日常任务【远征行动】",
-    "新增：日常任务【金币收割】",
-    "新增：开集结等级滑块",
-    "优化：集结跟车与开集结界面排版",
-    "优化：跟车筛选（提前判断行程与集结时间）",
-    "优化：跟车执行记录精简显示",
-    "优化：夺宝页启动与自动修理",
-    "优化：卡兹自动报错提示与执行",
-    "优化：采集报错提示与技能等级显示",
-    "优化：一键购物套装领取自动检测"
+    "优化：假面宝箱坐标增加临时备用通道（部分网络下无法直连情报站时自动从备用服务器读取）"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 4915481,
-  "sha256": "7e089af358662d4c2ee08d3cac77934817665f6b7ca7437bb4438dab8ace6841",
+  "fileSize": 4918232,
+  "sha256": "628c18c02adffe4eb24585320ce2acd5db6f58f07b7f955076ae6332d5387b7b",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "Dg2qkkP7OnPnmsJTxgK+AqwAh9QnD501FWzkQfa2X5kSdH/PtAKiAcKKOwJbMR2UyNRvvOi1jdju98DuWZF+DA=="
+  "sig": "PNqaIyIMXlAD1G7Fad9MqK3kd45K7lsWsfljrPXL/JWdoQTapSkesRic4pRBZNoZdHdSkzn39SHIxmfYL2VjAw=="
 }
