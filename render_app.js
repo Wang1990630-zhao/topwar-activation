@@ -3112,6 +3112,70 @@ app.get('/api/netdoctor-report/list', (req, res) => {
   return res.json({ ok: true, total: _ND_REPORTS.length, list: _ND_REPORTS });
 });
 
+// ── 假面坐标共享（2026-12-27：仅 B 备服务，临时方案，A 不存不读）──
+// 只存 B 进程内存、不碰数据库与激活授权域；收到新一批即覆盖上一次坐标，
+// 30 分钟后（无论有无新上报）清空，让连不上上游的客户从 B 读取备用坐标。
+// A/B 同仓库同源码，用 Host 区分：A 上这两个端点直接 404，数据不会落在 A。
+function _maskShareIsB(req) {
+  const host = String((req.headers && req.headers.host) || '');
+  return /^topwar-activation-b\.onrender\.com(?::\d+)?$/i.test(host);
+}
+const _MASK_SHARE_TTL = 30 * 60 * 1000;
+let _MASK_SHARE = { at: 0, data: [] };
+const _MASK_SHARE_HITS = new Map();   // ip -> { at, n }，60 秒窗口每 IP ≤ 60 次
+
+function _maskShareLive() {
+  if (_MASK_SHARE.at && (Date.now() - _MASK_SHARE.at) < _MASK_SHARE_TTL) return true;
+  _MASK_SHARE = { at: 0, data: [] };
+  return false;
+}
+// 主动过期清理：每 60 秒清一次，保证 30 分钟后旧坐标确实被移除（不阻塞退出）
+const _maskShareSweep = setInterval(_maskShareLive, 60 * 1000);
+if (_maskShareSweep && typeof _maskShareSweep.unref === 'function') _maskShareSweep.unref();
+
+app.post('/api/mask-intel-share', (req, res) => {
+  if (!_maskShareIsB(req)) return res.status(404).json({ ok: false, error: 'not found' });
+  const ip = clientIp(req);
+  const now = Date.now();
+  const h = _MASK_SHARE_HITS.get(ip);
+  if (h && now - h.at < 60000 && h.n >= 60) {
+    return res.status(429).json({ ok: false, error: 'too many shares' });
+  }
+  _MASK_SHARE_HITS.set(ip, { at: now, n: h && now - h.at < 60000 ? h.n + 1 : 1 });
+  const data = req.body && req.body.data;
+  if (!Array.isArray(data) || !data.length || data.length > 200) {
+    return res.status(400).json({ ok: false, error: 'data array required (1..200)' });
+  }
+  const clean = [];
+  for (let i = 0; i < data.length; i++) {
+    const d = data[i];
+    if (!d || d.x == null || d.y == null || d.serverId == null) continue;
+    clean.push({
+      endMs: Number(d.endMs) || 0,
+      specId: Number(d.specId) || 0,
+      specName: String(d.specName || ''),
+      x: Number(d.x),
+      y: Number(d.y),
+      serverId: Number(d.serverId),
+      username: String(d.username || ''),
+      uid: String(d.uid || ''),
+      isInternational: !!d.isInternational
+    });
+  }
+  if (!clean.length) return res.status(400).json({ ok: false, error: 'no valid coordinates' });
+  // 收到新坐标即覆盖上一次坐标，30 分钟后自动清除
+  _MASK_SHARE = { at: now, data: clean };
+  return res.json({ ok: true, count: clean.length, at: now });
+});
+
+app.get('/api/mask-intel-share', (req, res) => {
+  if (!_maskShareIsB(req)) return res.status(404).json({ ok: false, error: 'not found' });
+  if (!_maskShareLive()) {
+    return res.json({ code: 0, data: [], fetchedAt: 0, message: '无共享坐标（30 分钟未更新）' });
+  }
+  return res.json({ code: 0, data: _MASK_SHARE.data, fetchedAt: _MASK_SHARE.at, message: '获取成功' });
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
