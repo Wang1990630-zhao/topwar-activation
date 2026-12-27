@@ -3112,6 +3112,23 @@ app.get('/api/netdoctor-report/list', (req, res) => {
   return res.json({ ok: true, total: _ND_REPORTS.length, list: _ND_REPORTS });
 });
 
+// ─── 临时只读探测：服务端出口能否直连假面情报上游（用完即撤）───
+app.get('/api/__mask_upstream_probe', async (req, res) => {
+  try {
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 10000);
+    const r = await fetch('https://game.funcc.xyz/api/mask-intel', {
+      cache: 'no-store', signal: ctl.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0' }
+    });
+    clearTimeout(to);
+    const t = await r.text();
+    return res.json({ ok: true, status: r.status, len: t.length, head: t.slice(0, 160) });
+  } catch (e) {
+    return res.json({ ok: false, err: String((e && e.message) || e) });
+  }
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
