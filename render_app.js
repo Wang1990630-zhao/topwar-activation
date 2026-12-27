@@ -3112,6 +3112,44 @@ app.get('/api/netdoctor-report/list', (req, res) => {
   return res.json({ ok: true, total: _ND_REPORTS.length, list: _ND_REPORTS });
 });
 
+// ── 假面情报中转（2026-12-27，小米机到 Cloudflare 上游被 TCP reset 的旁路）──
+// 背景：小米 15 / OS4.0.4.0 上原生 HttpURLConnection 与 WebView 对
+//   https://game.funcc.xyz/api/mask-intel（Cloudflare 172.67.155.249 / 104.21.66.39）
+//   均报 Connection reset，而百度正常、DNS 正常、应用权限正常 ⇒ 该网络到上游 IP/SNI 被重置。
+//   激活服务器是另一套域名与 IP，客户手机已能正常访问；由它代拉上游再原样返回，
+//   响应体与直连完全一致（{code,data,fetchedAt,message}），客户端零适配。
+// 全局 CORS 中间件已给 ACAO:*；20s 内存缓存 + 60/min/IP 限流 + 上游 8s 超时。
+const _MI_UPSTREAM = 'https://game.funcc.xyz/api/mask-intel';
+const _MI_TTL = 20 * 1000;
+let _miCache = null;
+app.get('/api/mask-intel', async (req, res) => {
+  if (rateLimited('mi:' + clientIp(req), 60, 60 * 1000)) {
+    return res.status(429).json({ ok: false, error: 'rate limited: 60/min per IP' });
+  }
+  if (_miCache && (Date.now() - _miCache.at) < _MI_TTL) {
+    res.set('X-Mask-Intel-Cache', 'hit');
+    return res.status(200).send(_miCache.body);
+  }
+  try {
+    const r = await fetch(_MI_UPSTREAM, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json, text/plain, */*',
+        'User-Agent': _QZ_UA,
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    const txt = await r.text();
+    if (!r.ok) throw new Error('upstream HTTP ' + r.status);
+    _miCache = { at: Date.now(), body: txt };
+    res.set('X-Mask-Intel-Cache', 'miss');
+    return res.status(200).send(txt);
+  } catch (e) {
+    console.error('[mi] relay failed:', (e && e.message) || e);
+    return res.status(502).json({ ok: false, error: String((e && e.message) || e) });
+  }
+});
+
 // ─── 404 ───
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'not found' });
