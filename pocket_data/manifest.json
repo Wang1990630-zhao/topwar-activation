@@ -1,18 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.147",
+  "version": "1.3.149",
   "buildDate": "2026-12-28",
   "changelog": [
-    "修复页面不显示的问题"
+    "修复采集页面bug"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 4967945,
-  "sha256": "c805929d62deea42af97f3ddfe14f0bd2fd5e896445cbb54b862849e5f567a5d",
+  "fileSize": 4972722,
+  "sha256": "3cff1b3863f6d100710c991e962256918a3ddf06f1eebdcafee7c956c163065e",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "zdm0pLv28x5s7aZhPiljsLYCOV/17LrX8FMQkrJ1D8Z0Ibrt6xQ/O+zxVoZx/dTaRQN4fSGh+Kn0k2lVkrO3Dg=="
+  "sig": "DBkYGbcZdfJ5igkMw6Ta+wlFq3axwNcVDVbIxlu7h01UbLOlogUPzLsHChTplXjFf5HeGX24ndS/BMaY/ylrBg=="
 }
