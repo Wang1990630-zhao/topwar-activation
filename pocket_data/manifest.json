@@ -1,18 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.150",
+  "version": "1.3.153",
   "buildDate": "2026-12-29",
   "changelog": [
-    "优化跟车防封风控逻辑"
+    "修复采集识别不到出征兵力"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 4979027,
-  "sha256": "6c75d74783c571b0780cd304976c5a252898c877a491ada7aef57e0b443b4a12",
+  "fileSize": 4992854,
+  "sha256": "6faa0e291bea2c766ca66b08a7d9db12b554ecafd606c43998102a507cee7b09",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "MroSJod8xeQBS/axZQt/slhGz04u2MT4O1q+d0uFDjV0ST6lBSs3R/HtU/mcpCIT74uHK7ETzR2ZMB8YpQBfBQ=="
+  "sig": "EWpfYcCeOeMT9ct7jhgajgb72xMgBLf7wFaqJRqPq2CpMsN/HfuWDP3czmHXPM4tzNry1S27PKTeu0QD4tU4DA=="
 }
