@@ -1,18 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.153",
-  "buildDate": "2026-12-29",
+  "version": "1.3.155",
+  "buildDate": "2026-12-30",
   "changelog": [
-    "修复采集识别不到出征兵力"
+    "修复电站bug和8国打野bug"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 4992854,
-  "sha256": "6faa0e291bea2c766ca66b08a7d9db12b554ecafd606c43998102a507cee7b09",
+  "fileSize": 5001877,
+  "sha256": "54c40db3d89345b3e46849d5f4f570227af175f54eb3685dd157b5a7f18a744e",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "EWpfYcCeOeMT9ct7jhgajgb72xMgBLf7wFaqJRqPq2CpMsN/HfuWDP3czmHXPM4tzNry1S27PKTeu0QD4tU4DA=="
+  "sig": "07Lf4fhl3qwa9Bxr8FqxNNxbs6LHeCoiL/Us+oe4nOARS3zEhF6SZx7/QTfIaVpoMTufwKDFxev8l1354PucDg=="
 }
