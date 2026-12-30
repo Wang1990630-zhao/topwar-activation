@@ -2,10 +2,10 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.3.155",
-  "buildDate": "2026-12-30",
+  "version": "1.3.157",
+  "buildDate": "2026-12-31",
   "changelog": [
-    "修复电站bug和8国打野bug"
+    "登录游戏后默认启动空投，假面，泰坦三个功能"
   ],
   "fileSize": 467980
 };

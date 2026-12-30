@@ -1,18 +1,18 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.155",
+  "version": "1.3.157",
   "buildDate": "2026-12-30",
   "changelog": [
-    "修复电站bug和8国打野bug"
+    "登录游戏后默认启动空投，假面，泰坦三个功能"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 5001877,
-  "sha256": "54c40db3d89345b3e46849d5f4f570227af175f54eb3685dd157b5a7f18a744e",
+  "fileSize": 5009806,
+  "sha256": "e0742de25a9b78e9bb25561e844324fe00eb91b26fe124f1cddc85333cfb5bb2",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "07Lf4fhl3qwa9Bxr8FqxNNxbs6LHeCoiL/Us+oe4nOARS3zEhF6SZx7/QTfIaVpoMTufwKDFxev8l1354PucDg=="
+  "sig": "v6qmfIT2sEJkatIv7UaB8Q3Npc55N1jN6EvtNwOPT4Y/3j2VEH5LLJBm/8CR1+dZji6gTjFMa5pVDTLjMdwkDQ=="
 }
