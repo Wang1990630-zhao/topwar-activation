@@ -2,10 +2,13 @@
 // 2026-09-15：不再内嵌脚本载荷。原做法把含 _actSecret() 密钥的完整明文脚本
 // 内嵌后再经 /script/download 匿名分发，等价于公开分发激活码签发权。已移除。
 const _MANIFEST = {
-  "version": "1.3.163",
-  "buildDate": "2027-01-01",
+  "version": "1.3.165",
+  "buildDate": "2027-01-02",
   "changelog": [
-    "新增8国方舟和8国战争之源，修复采集bug"
+    "找人新增【钻石矿】查询：显示矿点坐标与采矿玩家信息（昵称、兵力、军种、英雄、联盟、区服、存储量）",
+    "钻石矿支持有主、无主矿全部显示；新增【过滤有主钻石】开关，勾选后只显示无主矿",
+    "钻石矿存储量改为实时读取，已消失的矿自动从结果中剔除",
+    "找人扫描与卡车蜂巢查询的扫描范围自动适应当前地图边界，大地图不再漏扫玩家"
   ],
   "fileSize": 467980
 };
@@ -3077,12 +3080,12 @@ app.post('/api/queue-power/dump', async (req, res) => {
 // 体检 APK 打开即自动跑完，结果 POST 到这里；客户无需复制或转发。
 // 只收文本报告、内存环形缓冲最近 100 条 + 控制台日志，不碰激活/授权域。
 const _ND_REPORTS = [];
-const _ND_HITS = new Map();   // ip -> { at, n }，60 秒窗口每 IP ≤ 10 次
+const _ND_HITS = new Map();   // ip -> { at, n }，60 秒窗口每 IP ≤ 60 次（2027-01-02 放宽：同 WiFi 多设备/多开同时报故障）
 app.post('/api/netdoctor-report', (req, res) => {
   const ip = clientIp(req);
   const now = Date.now();
   const h = _ND_HITS.get(ip);
-  if (h && now - h.at < 60000 && h.n >= 10) {
+  if (h && now - h.at < 60000 && h.n >= 60) {
     return res.status(429).json({ ok: false, error: 'too many reports' });
   }
   _ND_HITS.set(ip, { at: now, n: h && now - h.at < 60000 ? h.n + 1 : 1 });

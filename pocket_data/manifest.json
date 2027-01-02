@@ -1,18 +1,21 @@
 {
   "format": "PTP-MANIFEST-1",
-  "version": "1.3.163",
-  "buildDate": "2027-01-01",
+  "version": "1.3.165",
+  "buildDate": "2027-01-02",
   "changelog": [
-    "新增8国方舟和8国战争之源，修复采集bug"
+    "找人新增【钻石矿】查询：显示矿点坐标与采矿玩家信息（昵称、兵力、军种、英雄、联盟、区服、存储量）",
+    "钻石矿支持有主、无主矿全部显示；新增【过滤有主钻石】开关，勾选后只显示无主矿",
+    "钻石矿存储量改为实时读取，已消失的矿自动从结果中剔除",
+    "找人扫描与卡车蜂巢查询的扫描范围自动适应当前地图边界，大地图不再漏扫玩家"
   ],
   "targets": [
     "exe",
     "apk"
   ],
-  "fileSize": 5117903,
-  "sha256": "81ce940eff2b47bdcc7238de6e078f8c2721071097e562f9dcad41c7b1e37f3f",
+  "fileSize": 5235880,
+  "sha256": "dcb25b2d0e831ea14770086ad3bb57e3c2da2ab5ac1b56b35b59aa61cf67d230",
   "keyId": "k6f0e7d",
   "downloadUrl": "/payload/enc",
   "algo": "ed25519",
-  "sig": "Oz4VCk3h16sYn0seQLuNd7rNoZyn3Eioe59UhOIM7zV7FTDF/ca9I0GHPwWm8YDSedBCWVjcE+NGDYMCROqsBw=="
+  "sig": "e/dhaPt0Qzt6JgoPMvre70Q+bwBoyaATRf+MyAgukndkJ0/mC8xSpu4Jp7Mgs4tE0nXrmIkG0elYtjSbO/4yDw=="
 }
